@@ -79,7 +79,7 @@ static void test##SUFFIX(void) {                                              \
     for (int stage = 0; stage < 3; stage++) {                                \
         int64_t before = seen_memory_used_bytes();                            \
         seen_memory_set_limit_bytes(committed() + bytes[stage] - 1024);       \
-        result = HashMap_tryReserve##SUFFIX(map, 100000);                     \
+        result = HashMap_tryReserve##SUFFIX(map, 110000);                     \
         seen_memory_set_limit_bytes(0); release_result(result, false);        \
         assert(seen_memory_used_bytes() == before);                           \
         assert(map->keys == old_keys && map->values == old_values && map->states == old_states); \
@@ -287,7 +287,7 @@ static void test_region_fallible##SUFFIX(void) {                             \
         seen_memory_set_limit_bytes(committed() + room[stage]);             \
         fallibility_limit = seen_memory_limit_bytes();             \
         fallibility_step = "regional reserve"; fallibility_stage = stage;     \
-        int64_t result = HashMap_tryReserve##SUFFIX(map, 100000);            \
+        int64_t result = HashMap_tryReserve##SUFFIX(map, 110000);            \
         seen_memory_set_limit_bytes(previous_limit);                        \
         release_result(result, false);                                     \
         assert(map->keys == keys && map->values == values && map->states == states); \
@@ -431,7 +431,7 @@ static void test_owned_values(void) {
     int64_t requested = 0;
     assert(!hashmap_try_put_raw(map, 100, 30, NULL, drop_value, &requested));
     seen_memory_set_limit_bytes(0);
-    assert(dropped_sum == 40 && map->length == 11);
+    assert(dropped_sum == 40 && map->length == hashmap_max_entries(map->capacity));
     seen_hashmap_drop_values(map, drop_value);
     assert(dropped_sum == 60);
     HashMap_free(map);

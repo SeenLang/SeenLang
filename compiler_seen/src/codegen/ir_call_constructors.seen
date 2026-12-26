@@ -339,6 +339,13 @@ fun emitArrayWithLengthImpl(output: StringBuilder, fullClassName: String, countR
     } else {
         output.append("  " + arrReg + " = call noalias ptr @seen_arr_new_filled_i64(i64 " + countReg + ", i64 0)\n")
     }
+    let assumeLenPtr = getNextRegFn(codegenRegBox())
+    let assumeLenVal = getNextRegFn(codegenRegBox())
+    let assumeLenEq = getNextRegFn(codegenRegBox())
+    output.append("  " + assumeLenPtr + " = getelementptr inbounds %SeenArray, ptr " + arrReg + ", i32 0, i32 0\n")
+    output.append("  " + assumeLenVal + " = load i64, ptr " + assumeLenPtr + ", !tbaa !108\n")
+    output.append("  " + assumeLenEq + " = icmp eq i64 " + assumeLenVal + ", " + countReg + "\n")
+    output.append("  call void @llvm.assume(i1 " + assumeLenEq + ")\n")
     return arrReg
 }
 
@@ -382,6 +389,13 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
         let arrReg = getNextRegFn(regBox)
         let doubleValueReg = normalizeDoubleLiteralForLlvmImpl(valueReg)
         output.append("  " + arrReg + " = call noalias ptr @seen_arr_new_filled_double(i64 " + countReg + ", double " + doubleValueReg + ")\n")
+        let assumeLenPtr = getNextRegFn(regBox)
+        let assumeLenVal = getNextRegFn(regBox)
+        let assumeLenEq = getNextRegFn(regBox)
+        output.append("  " + assumeLenPtr + " = getelementptr inbounds %SeenArray, ptr " + arrReg + ", i32 0, i32 0\n")
+        output.append("  " + assumeLenVal + " = load i64, ptr " + assumeLenPtr + ", !tbaa !108\n")
+        output.append("  " + assumeLenEq + " = icmp eq i64 " + assumeLenVal + ", " + countReg + "\n")
+        output.append("  call void @llvm.assume(i1 " + assumeLenEq + ")\n")
         return arrReg
     }
     // Fixed-width elements use their own stride, like every other path that

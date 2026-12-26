@@ -1942,22 +1942,25 @@ void* seen_value_alloc(int64_t bytes, int64_t alignment) {
         bytes > INT64_MAX - alignment) {
         seen_oom_abort("immutable value object layout", bytes);
     }
+    if (seen_route_target_tls) {
+        int64_t rtotal = (bytes + alignment - 1) & ~(alignment - 1);
+        void* rraw = seen_route_alloc(seen_route_target_tls, rtotal, alignment);
+        if (!rraw) seen_oom_abort("immutable value object in region", rtotal);
+        return rraw;
+    }
     int64_t total = bytes + alignment;
     if (total > INT64_MAX - (alignment - 1))
         seen_oom_abort("immutable value object alignment", total);
     total = (total + alignment - 1) & ~(alignment - 1);
     void* raw;
-    if (seen_route_target_tls) {
-        raw = seen_route_alloc(seen_route_target_tls, total, alignment);
-        if (!raw) seen_oom_abort("immutable value object in region", total);
-    } else if (alignment <= 16) {
+    if (alignment <= 16) {
         raw = seen_pool_alloc(total);
     } else {
         raw = seen_try_aligned_realloc(NULL, 0, total, alignment);
         if (!raw) seen_oom_abort("immutable value object", total);
     }
     void* payload = (char*)raw + alignment;
-    ((int64_t*)payload)[-1] = seen_route_target_tls ? SEEN_RC_HEADER_REGION : 1;
+    ((int64_t*)payload)[-1] = 1;
     return payload;
 }
 
@@ -1979,13 +1982,12 @@ void* seen_region_value_alloc(int64_t bytes) {
     if (__builtin_expect(region != NULL && bytes > 0 && bytes <= 4096, 1)) {
         SeenRouteChunk* chunk = region->chunk;
         char* block = (char*)seen_route_align_up((uintptr_t)chunk->cursor, 8);
-        const int64_t total = ((bytes + 7) & ~(int64_t)7) + 8;
+        const int64_t total = (bytes + 7) & ~(int64_t)7;
         if (__builtin_expect(block <= chunk->end && total <= chunk->end - block, 1)) {
             chunk->cursor = block + total;
             region->last_block = block;
             region->used += total;
-            *(int64_t*)(void*)block = SEEN_RC_HEADER_REGION;
-            return block + 8;
+            return block;
         }
     }
     return seen_value_alloc(bytes, 8);
@@ -2021,7 +2023,7 @@ void seen_nullable_box_retain(int64_t box) {
 }
 
 void seen_value_retain(void* payload) {
-    if (!payload) return;
+    if (!payload || seen_route_owner(payload)) return;
     int64_t* count = (int64_t*)payload - 1;
     int64_t current = __atomic_load_n(count, __ATOMIC_RELAXED);
     if (current == SEEN_RC_HEADER_STATIC || current == SEEN_RC_HEADER_REGION) return;
@@ -2040,7 +2042,7 @@ void seen_value_retain(void* payload) {
  * fields before releasing the allocation with seen_value_free. As for String,
  * count 1 is the uncontended fast path and needs no atomic decrement. */
 bool seen_value_release(void* payload) {
-    if (!payload) return false;
+    if (!payload || seen_route_owner(payload)) return false;
     int64_t* count = (int64_t*)payload - 1;
     int64_t current = __atomic_load_n(count, __ATOMIC_ACQUIRE);
     if (current == SEEN_RC_HEADER_STATIC || current == SEEN_RC_HEADER_REGION) return false;
@@ -2053,7 +2055,7 @@ bool seen_value_release(void* payload) {
 }
 
 void seen_value_free(void* payload, int64_t bytes, int64_t alignment) {
-    if (!payload) return;
+    if (!payload || seen_route_owner_unpooled(payload)) return;
     if (alignment < 8) alignment = 8;
     void* raw = (char*)payload - alignment;
     if (seen_route_owner_unpooled(raw)) return;
@@ -2398,6 +2400,12 @@ static void seen_runtime_free_aligned_budgeted(void* ptr, int64_t size,
         seen_region_inline_forget_allocation(ptr, size);
     seen_memory_release_reservation(seen_aligned_accounted_size(size, alignment));
     seen_aligned_free(ptr);
+#if defined(__linux__) && defined(__GLIBC__)
+    if (size >= (4 << 20)) {
+        extern int malloc_trim(size_t pad);
+        malloc_trim(0);
+    }
+#endif
 }
 
 /* A tracked slot owns its current Value, not the value present when it was
@@ -14247,7 +14255,7 @@ void HashMap_clear_int_str(void* mapPtr) {
  * to allocation observers, exactly like ordinary HashMap storage. */
 static bool hashmap_int_eq(int64_t left, int64_t right) { return left == right; }
 static inline int64_t hashmap_max_entries(int64_t capacity) {
-    return (capacity / 10) * 7 + ((capacity % 10) * 7) / 10;
+    return (capacity / 5) * 4 + ((capacity % 5) * 4) / 5;
 }
 static bool hashmap_try_geometry(int64_t entries, int64_t capacity,
     size_t key_size, size_t value_size, int64_t* next, int64_t* requested) {

@@ -193,6 +193,9 @@ void* seen_region_value_alloc(int64_t bytes) {
     return calloc(1, bytes > 0 ? (size_t)bytes : 1u);
 }
 
+void seen_region_purge_defer(void) {}
+void seen_region_purge_release(void) {}
+
 void seen_region_drop_now(int64_t payload, void (*cleanup)(int64_t)) {
     if (cleanup && payload != 0) cleanup(payload);
 }

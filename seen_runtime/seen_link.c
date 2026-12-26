@@ -955,12 +955,17 @@ static _Thread_local SeenRouteRegion* seen_route_finalizing_tls;
 static _Thread_local SeenRouteRegion* seen_route_chain_cleanup_tls;
 static _Thread_local SeenRouteRegion* seen_route_all_tls;
 static _Thread_local SeenRouteRegion* seen_route_target_tls;
+static _Thread_local uint32_t seen_route_purge_defer_tls;
 static _Thread_local uintptr_t seen_route_low_tls;
 static _Thread_local uintptr_t seen_route_high_tls;
 
 static inline uintptr_t seen_route_align_up(uintptr_t value, uintptr_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
+
+static _Thread_local uintptr_t seen_route_fast_begin_tls;
+static _Thread_local uintptr_t seen_route_fast_end_tls;
+static _Thread_local SeenRouteRegion* seen_route_fast_region_tls;
 
 static void seen_route_refresh_bounds(void) {
     uintptr_t low = UINTPTR_MAX;
@@ -971,6 +976,9 @@ static void seen_route_refresh_bounds(void) {
     }
     seen_route_low_tls = low;
     seen_route_high_tls = high;
+    seen_route_fast_begin_tls = 0;
+    seen_route_fast_end_tls = 0;
+    seen_route_fast_region_tls = NULL;
 }
 
 /* Four pointer slots belong to the coroutine frame, not thread-local storage.
@@ -1005,6 +1013,9 @@ static void seen_route_note_chunk(SeenRouteRegion* region, SeenRouteChunk* chunk
     if (end > region->high) region->high = end;
     if (begin < seen_route_low_tls) seen_route_low_tls = begin;
     if (end > seen_route_high_tls) seen_route_high_tls = end;
+    seen_route_fast_begin_tls = begin;
+    seen_route_fast_end_tls = end;
+    seen_route_fast_region_tls = region;
     region->reserved += (int64_t)chunk->bytes;
 }
 
@@ -1019,6 +1030,9 @@ static SeenRouteRegion* seen_route_owner_slow(const void* pointer) {
         if (address < region->low || address >= region->high) continue;
         for (SeenRouteChunk* chunk = region->chunk; chunk; chunk = chunk->older) {
             if (address >= (uintptr_t)chunk->begin && address < (uintptr_t)chunk->end) {
+                seen_route_fast_begin_tls = (uintptr_t)chunk->begin;
+                seen_route_fast_end_tls = (uintptr_t)chunk->end;
+                seen_route_fast_region_tls = region;
                 return region;
             }
         }
@@ -1028,6 +1042,10 @@ static SeenRouteRegion* seen_route_owner_slow(const void* pointer) {
 
 static inline SeenRouteRegion* seen_route_owner(const void* pointer) {
     if (SEEN_LINK_LIKELY(seen_route_all_tls == NULL)) return NULL;
+    uintptr_t addr = (uintptr_t)pointer;
+    if (SEEN_LINK_LIKELY(addr >= seen_route_fast_begin_tls && addr < seen_route_fast_end_tls)) {
+        return seen_route_fast_region_tls;
+    }
     return seen_route_owner_slow(pointer);
 }
 
@@ -1184,7 +1202,7 @@ static int seen_route_add_chunk(SeenRouteRegion* region, size_t need) {
     region->chunk = chunk;
     region->last_block = NULL;
     if (bytes >= region->next_chunk_bytes &&
-        region->next_chunk_bytes < SEEN_ROUTE_MAX_CHUNK) region->next_chunk_bytes *= 2;
+        region->next_chunk_bytes < ((size_t)2 << 20)) region->next_chunk_bytes *= 2;
     seen_route_note_chunk(region, chunk);
     return 1;
 }
@@ -1253,6 +1271,18 @@ SEEN_LINK_RUNTIME_ONLY static void* seen_route_realloc(SeenRouteRegion* region, 
     int64_t copy = old_size < new_size ? old_size : new_size;
     if (copy > readable) copy = readable;
     if (copy > 0) memcpy(block, old, (size_t)copy);
+#if SEEN_ROUTE_CACHE_PURGE
+    if (home && copy >= 65536) {
+        static size_t page = 0;
+        if (!page) {
+            long ps = sysconf(_SC_PAGESIZE);
+            page = ps > 0 ? (size_t)ps : 4096;
+        }
+        uintptr_t start = ((uintptr_t)old + page - 1) & ~(uintptr_t)(page - 1);
+        uintptr_t end = ((uintptr_t)old + (uintptr_t)copy) & ~(uintptr_t)(page - 1);
+        if (end > start) (void)madvise((void*)start, end - start, MADV_DONTNEED);
+    }
+#endif
     return block;
 }
 
@@ -1419,7 +1449,20 @@ void seen_region_scope_exit(void* handle) {
         chunk = older;
     }
     seen_link_raw_free(region, region->first.bytes);
-    if (!seen_route_live_tls) seen_route_cache_purge();
+    if (!seen_route_live_tls && !seen_route_purge_defer_tls) seen_route_cache_purge();
+}
+
+void seen_region_purge_defer(void) {
+    seen_route_purge_defer_tls++;
+}
+
+void seen_region_purge_release(void) {
+    if (seen_route_purge_defer_tls > 0) {
+        seen_route_purge_defer_tls--;
+        if (seen_route_purge_defer_tls == 0 && !seen_route_live_tls) {
+            seen_route_cache_purge();
+        }
+    }
 }
 
 int64_t seen_region_outside_begin(void) {

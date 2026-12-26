@@ -468,6 +468,20 @@ fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
                 getSharedCodegenState().output.append("  " + invariantHighReg + " = icmp slt i64 " + invariantReg + ", " + lenReg + "\n")
                 fitsReg = getNextRegFn(getFeatureRegBoxImpl())
                 getSharedCodegenState().output.append("  " + fitsReg + " = and i1 " + invariantLowReg + ", " + invariantHighReg + "\n")
+            } else if plan.predReverse[predIndex] == 1 {
+                // a[offset - k] for start <= k < end:
+                // max index is offset - start (< len), min index is offset - (end - 1) (>= 0).
+                let offsetReg = lowerExpression(ctx, plan.predOffsets[predIndex])
+                let maxIdxReg = getNextRegFn(getFeatureRegBoxImpl())
+                getSharedCodegenState().output.append("  " + maxIdxReg + " = sub i64 " + offsetReg + ", " + startReg + "\n")
+                let maxOkReg = getNextRegFn(getFeatureRegBoxImpl())
+                getSharedCodegenState().output.append("  " + maxOkReg + " = icmp slt i64 " + maxIdxReg + ", " + lenReg + "\n")
+                let lastStepReg = getNextRegFn(getFeatureRegBoxImpl())
+                getSharedCodegenState().output.append("  " + lastStepReg + " = sub i64 " + endReg + ", 1\n")
+                let minOkReg = getNextRegFn(getFeatureRegBoxImpl())
+                getSharedCodegenState().output.append("  " + minOkReg + " = icmp sge i64 " + offsetReg + ", " + lastStepReg + "\n")
+                fitsReg = getNextRegFn(getFeatureRegBoxImpl())
+                getSharedCodegenState().output.append("  " + fitsReg + " = and i1 " + maxOkReg + ", " + minOkReg + "\n")
             } else if plan.predHasOffset[predIndex] == 0 and plan.predHasStride[predIndex] == 0 {
                 // a[k]: every k < end and k >= start >= 0, so end <= len suffices.
                 fitsReg = getNextRegFn(getFeatureRegBoxImpl())
@@ -531,6 +545,62 @@ fun emitLoopRangePredicatesState(ctx: CodegenLoweringContext,
     }
 }
 
+fun whileExprHasScalarLibmCall(borrow expr: ParserExpressionNode, depth: Int) r: Bool {
+    if depth > 24 { return false }
+    if expr.kind == "Call" or expr.kind == "MethodCall" {
+        let c = expr.callee
+        if c == "__Sin" or c == "__Cos" or c == "__Tan" or c == "__Atan2" or
+            c == "__Exp" or c == "__Log" or c == "__Log10" or c == "__Pow" {
+            return true
+        }
+    }
+    var i = 0
+    while i < expr.operands.length() {
+        if whileExprHasScalarLibmCall(expr.operands[i], depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        if whileExprHasScalarLibmCall(expr.arguments[i], depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun whileStmtsHaveScalarLibmCall(borrow stmts: Array<StatementNode>, depth: Int) r: Bool {
+    if depth > 24 { return false }
+    var i = 0
+    while i < stmts.length() {
+        let s = stmts[i]
+        if s.kind == "While" {
+            // Only tag the innermost loop containing the libm call.
+            i = i + 1
+            continue
+        }
+        if whileExprHasScalarLibmCall(s.initializer, depth + 1) { return true }
+        if whileExprHasScalarLibmCall(s.expression, depth + 1) { return true }
+        if whileExprHasScalarLibmCall(s.condition, depth + 1) { return true }
+        if whileStmtsHaveScalarLibmCall(s.thenBranch.statements, depth + 1) { return true }
+        if whileStmtsHaveScalarLibmCall(s.elseBranch.statements, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun whileStmtsContainKind(borrow stmts: Array<StatementNode>, kind: String, depth: Int) r: Bool {
+    if depth > 24 { return false }
+    var i = 0
+    while i < stmts.length() {
+        let s = stmts[i]
+        if s.kind == kind { return true }
+        if whileStmtsContainKind(s.thenBranch.statements, kind, depth + 1) { return true }
+        if whileStmtsContainKind(s.elseBranch.statements, kind, depth + 1) { return true }
+        if whileStmtsContainKind(s.loopBody.statements, kind, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun generateWhileStatementState(ctx: CodegenLoweringContext,
     stmt: StatementNode, loopsOptimized: Int,
     reductionChainsDetected: Int, inductionVarName: String,
@@ -567,6 +637,9 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
     newLoopsOptimized = emitWhileLoopInvariantAnnotationsState(getSharedCodegenState().output, stmt,
         loopContext.loopMetaId, newLoopsOptimized)
     emitGcdPatternWhileHintState(getSharedCodegenState().output, stmt, loopContext.loopMetaId)
+    if stmt.kind == "While" and whileStmtsHaveScalarLibmCall(stmt.loopBody.statements, 0) {
+        appendLoopTileHint(loopContext.loopMetaId, -3)
+    }
     let reductionVar = detectReductionPatternImpl(stmt.loopBody)
     if reductionVar != "" {
         getSharedCodegenState().output.append("  ; reduction chain detected: sum on " +
@@ -592,6 +665,12 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
         mlLogDecision("break-flag", "early-exit", breakFlagVar)
     }
 
+    let deferRegionPurge = stmt.kind == "While" and
+        whileStmtsContainKind(stmt.loopBody.statements, "Region", 0) and
+        not whileStmtsContainKind(stmt.loopBody.statements, "Return", 0)
+    if deferRegionPurge {
+        getSharedCodegenState().output.append("  call void @seen_region_purge_defer()\n")
+    }
     let snapshotMark = boundsSnapshotMark()
     let predicateMark = boundsPredicateMark()
     emitLoopArraySnapshotsState(ctx, stmt)
@@ -633,6 +712,9 @@ fun generateWhileStatementState(ctx: CodegenLoweringContext,
             ", !llvm.loop !" + loopContext.loopMetaIdStr + "\n")
     }
     emitFunctionBodyLoopEndLabelImpl(getSharedCodegenState().output, loopContext.endLabel)
+    if deferRegionPurge {
+        getSharedCodegenState().output.append("  call void @seen_region_purge_release()\n")
+    }
     if swappedLabel != "" {
         getSharedCodegenState().output.append("  br label %" + swappedLabel + "\n" + swappedLabel + ":\n")
     }

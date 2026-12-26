@@ -298,7 +298,9 @@ class LoopSnapshotPlan {
     var predStrides: Array<ParserExpressionNode>
     var predHasStride: Array<Int>
     var predInvariant: Array<Int>
+    var predReverse: Array<Int>
     var predIncomplete: Int
+    var predHasSubloop: Int
 }
 class AffineIndex {
     var ok: Int
@@ -307,6 +309,7 @@ class AffineIndex {
     var hasOffset: Int
     var stride: ParserExpressionNode
     var hasStride: Int
+    var reverse: Int
 }
 fun boundsExprKey(borrow expression: ParserExpressionNode, depth: Int) r: String {
     if depth > 32 { return "?" }
@@ -392,7 +395,7 @@ fun rangeInductionTerm(borrow expression: ParserExpressionNode, result: AffineIn
 fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshotScan, induction: String,
     names: Array<String>, types: Array<String>, active: Int) r: AffineIndex {
     let result = AffineIndex{ok: 0, invariant: 0, offset: ParserExpressionNode.new(), hasOffset: 0,
-        stride: ParserExpressionNode.new(), hasStride: 0}
+        stride: ParserExpressionNode.new(), hasStride: 0, reverse: 0}
     if rangeInvariant(expression, scan, induction, names, types, active, 0) {
         // The same element on every iteration: its check is loop-invariant and
         // LLVM hoists it on its own. Covering it in the range test makes the
@@ -417,6 +420,16 @@ fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshot
             rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) {
             result.offset = disjointCopyExpression(expression.operands[0])
             result.hasOffset = 1
+            result.ok = 1
+            return result
+        }
+    }
+    if expression.kind == "Binary" and expression.operator == "-" and expression.operands.length() == 2 {
+        if rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) and
+            rangeIsInduction(expression.operands[1], induction) {
+            result.offset = disjointCopyExpression(expression.operands[0])
+            result.hasOffset = 1
+            result.reverse = 1
             result.ok = 1
             return result
         }
@@ -447,6 +460,7 @@ fun rangeRecordAccess(borrow access: ParserExpressionNode, plan: LoopSnapshotPla
     plan.predStrides.push(affine.stride)
     plan.predHasStride.push(affine.hasStride)
     plan.predInvariant.push(affine.invariant)
+    plan.predReverse.push(affine.reverse)
 }
 fun rangeCollectExpression(borrow expression: ParserExpressionNode, plan: LoopSnapshotPlan,
     scan: LoopSnapshotScan, names: Array<String>, types: Array<String>, active: Int, depth: Int) r: Void {
@@ -469,8 +483,8 @@ fun rangeCollectStatements(borrow statements: Array<StatementNode>, plan: LoopSn
     var i = 0
     while i < statements.length() {
         let statement = statements[i]
-        if statement.kind == "While" { plan.predIncomplete = 1 }
-        if statement.kind == "Expression" and statement.expression.kind == "MethodCall" { plan.predIncomplete = 1 }
+        if statement.kind == "While" { plan.predIncomplete = 1; plan.predHasSubloop = 1 }
+        if statement.kind == "Expression" and statement.expression.kind == "MethodCall" { plan.predIncomplete = 1; plan.predHasSubloop = 1 }
         rangeCollectExpression(statement.initializer, plan, scan, names, types, active, depth + 1)
         rangeCollectExpression(statement.expression, plan, scan, names, types, active, depth + 1)
         rangeCollectExpression(statement.condition, plan, scan, names, types, active, depth + 1)
@@ -515,9 +529,10 @@ fun planLoopRangePredicates(borrow statement: StatementNode, plan: LoopSnapshotP
     plan.induction = induction
     plan.rangeEnd = disjointCopyExpression(condition.operands[1])
     rangeCollectStatements(body, plan, scan, names, types, active, 0)
-    // The test pays off only when it can remove every check of an innermost
-    // loop; otherwise unswitching just duplicates code.
-    if plan.predIncomplete == 1 {
+    // The test pays off when it removes every check of an innermost loop, or
+    // when it hoists at least two affine checks alongside a data-dependent
+    // table lookup (e.g. result[i] = table[seq[len - 1 - i]]).
+    if plan.predIncomplete == 1 and (plan.predHasSubloop == 1 or plan.predArrays.length() < 2) {
         plan.induction = ""
         plan.predArrays.clear()
         plan.predKeys.clear()
@@ -529,7 +544,7 @@ fun planLoopArraySnapshot(borrow statement: StatementNode, names: Array<String>,
         predArrays: Array<String>(), predKeys: Array<String>(),
         predOffsets: Array<ParserExpressionNode>(), predHasOffset: Array<Int>(),
         predStrides: Array<ParserExpressionNode>(), predHasStride: Array<Int>(),
-        predInvariant: Array<Int>(), predIncomplete: 0}
+        predInvariant: Array<Int>(), predReverse: Array<Int>(), predIncomplete: 0, predHasSubloop: 0}
     if statement.kind != "While" { return plan }
     let scan = LoopSnapshotScan{known: Array<String>(), shadowed: Array<String>(),
         assigned: Array<String>(), arrays: Array<String>(), visited: 0}

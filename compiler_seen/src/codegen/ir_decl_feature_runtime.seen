@@ -352,6 +352,15 @@ fun emitFeatureDecls(output: StringBuilder, definedFuncs: Array<String>) r: Void
     if not isFuncDefinedInModule("seen_region_scope_exit", definedFuncs) {
         output.append("declare void @seen_region_scope_exit(ptr) nounwind\n")
     }
+    if not isFuncDefinedInModule("seen_region_purge_defer", definedFuncs) {
+        output.append("declare void @seen_region_purge_defer() nounwind\n")
+    }
+    if not isFuncDefinedInModule("seen_region_purge_release", definedFuncs) {
+        output.append("declare void @seen_region_purge_release() nounwind\n")
+    }
+    if not isFuncDefinedInModule("llvm.assume", definedFuncs) {
+        output.append("declare void @llvm.assume(i1) nounwind\n")
+    }
     if not isFuncDefinedInModule("seen_region_outside_begin", definedFuncs) {
         output.append("declare i64 @seen_region_outside_begin() nounwind\n")
     }
