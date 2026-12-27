@@ -1,4 +1,4 @@
-import codegen.ir_simd_operation_emit.{emitPortableSimdOperationImpl}
+import codegen.ir_simd_operation_emit.{emitPortableSimdOperationImpl, emitInlineExpF32Impl, emitInlineExpF64Impl}
 import simd.ir_types.{simdMaskLanes, simdBuiltinWidthBits, simdConstructorLaneSupported, simdX86DotType,
     simdArmBlockType, simdArmBlockArity, simdArmBlockSymbol}
 ///
@@ -259,6 +259,22 @@ fun emitSimdBuiltinImpl(output: StringBuilder,
             let extResReg = getNextRegFn(codegenRegBox())
             output.append("  " + extResReg + " = extractelement " + extVecLT + " " + args[0] + ", i32 " + extIdxReg + "\n")
             return extResReg
+        }
+    }
+
+    // SIMD exact inline exp: simd_exp_f32x4, simd_exp_f32x8, simd_exp_f32x16,
+    // simd_exp_f64x2, simd_exp_f64x4, simd_exp_f64x8 (<= 1 ULP, zero libcalls).
+    if funcName.startsWith("simd_exp_") and argCount >= 1 {
+        let expVecName = funcName.substring(9, funcName.length())
+        if isSimdVectorTypeImpl(expVecName) == 1 {
+            let expScalar = simdScalarTypeImpl(expVecName)
+            let expLanes = simdLaneCountImpl(expVecName)
+            if expScalar == "float" {
+                return emitInlineExpF32Impl(output, codegenRegBox(), args[0], expLanes)
+            }
+            if expScalar == "double" {
+                return emitInlineExpF64Impl(output, codegenRegBox(), args[0], expLanes)
+            }
         }
     }
 

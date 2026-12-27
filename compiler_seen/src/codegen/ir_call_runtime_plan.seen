@@ -92,6 +92,10 @@ fun isMathRuntimeCallPlanImpl(funcName: String) r: Bool {
     if funcName == "__Sin" { return true }
     if funcName == "__Cos" { return true }
     if funcName == "__Exp" { return true }
+    if funcName == "seen_math_exp" { return true }
+    if funcName == "expf" { return true }
+    if funcName == "__Expf" { return true }
+    if funcName == "seen_math_expf" { return true }
     if funcName == "__Log" { return true }
     if funcName == "__Log10" { return true }
     if funcName == "__Fabs" { return true }

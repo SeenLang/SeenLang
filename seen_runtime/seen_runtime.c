@@ -1627,8 +1627,27 @@ void* seen_checked_malloc(int64_t size) {
 }
 
 void* seen_checked_realloc(void* old, int64_t old_size, int64_t new_size) {
-    void* ptr = old ? seen_try_realloc(old, old_size, new_size)
-                    : seen_value_try_malloc(new_size);
+    void* ptr;
+#if defined(__linux__) && !defined(SEEN_WIN32_ALIGNED)
+    /* glibc realloc accepts aligned_alloc blocks and grows large array
+     * buffers in place, avoiding a second full-size allocation at each
+     * doubling. Array<Int>/Array<Char> buffers only promise word alignment. */
+    if (old) {
+        ptr = seen_try_realloc(old, old_size, new_size);
+    } else if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
+        ptr = seen_route_alloc(seen_route_target_tls, new_size, 32);
+    } else {
+        ptr = seen_value_try_malloc(new_size);
+    }
+#else
+    if (old) {
+        ptr = seen_try_aligned_realloc(old, old_size, new_size, 32);
+    } else if (__builtin_expect(seen_route_target_tls != NULL, 0)) {
+        ptr = seen_route_alloc(seen_route_target_tls, new_size, 32);
+    } else {
+        ptr = seen_try_aligned_realloc(NULL, 0, new_size, 32);
+    }
+#endif
     if (!ptr) seen_oom_abort("compiler-emitted reallocation", new_size);
     return ptr;
 }
@@ -1686,8 +1705,8 @@ void* seen_try_aligned_realloc(void* old, int64_t old_size, int64_t new_size,
 void* seen_checked_aligned_alloc(int64_t alignment, int64_t size) {
     SeenRouteRegion* target = seen_route_target_tls;
     void* ptr;
+    if (alignment < 32) alignment = 32;
     if (__builtin_expect(target != NULL, 0)) {
-        if (alignment <= 0) alignment = 32;
         if (size <= 0) size = alignment;
         ptr = seen_route_alloc(target, size, alignment);
     } else {

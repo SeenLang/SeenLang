@@ -31,7 +31,8 @@ import codegen.ir_if_statement_driver.{bindNarrowedSitesState}
 import codegen.ir_type_ops_comparison.{emitComparisonBinaryOpImpl}
 import codegen.ir_binary_driver.{comparisonOperandTypeState}
 import codegen.ir_binary_tail_driver.{nullableComparisonLayerState}
-import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
+import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, emitModuleConstantLoadImpl, findActiveVariableIndexImpl}
+import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.ir_decl_registry.{getFunctionReturnTypeStateImpl}
 import codegen.ir_method_receiver.{quoteIdentIfNeededImpl}
 import codegen.ir_string_layout.{emitStringLengthImpl}
@@ -94,6 +95,7 @@ fun emitLiteralBoundWhileHintsState(output: StringBuilder,
     }
     if loopBoundLiteral > 0 and loopBoundLiteral <= 32 and
         not detectNestedLoopImpl(stmt.loopBody) and
+        not whileStmtsHaveScalarLibmCall(stmt.loopBody.statements, 0) and
         stmt.loopBody.statements.length() <= 8 {
 
         appendLoopTileHint(loopMetaId, -2)
@@ -101,6 +103,15 @@ fun emitLiteralBoundWhileHintsState(output: StringBuilder,
             loopBoundLiteral.toString() + ", " +
             stmt.loopBody.statements.length().toString() +
             " stmts) -> full unroll hint\n")
+    } else {
+        if loopBoundLiteral > 32 and loopBoundLiteral <= 64 and
+            not detectNestedLoopImpl(stmt.loopBody) and
+            not whileStmtsHaveScalarLibmCall(stmt.loopBody.statements, 0) and
+            stmt.loopBody.statements.length() <= 12 {
+            appendLoopTileHint(loopMetaId, 4)
+            output.append("  ; bounded matvec/small loop (bound=" +
+                loopBoundLiteral.toString() + ") -> unroll.count=4\n")
+        }
     }
     return newLoopsOptimized
 }
@@ -397,10 +408,25 @@ fun emitLoopArraySnapshotsState(ctx: CodegenLoweringContext,
     while arrayIndex < arrays.length() {
         let name = arrays[arrayIndex]
         let varIdx = findActiveVariableIndexImpl(getSharedCodegenState().varNames, active, name)
+        var arrayReg: String = ""
         if varIdx >= 0 and boundsSnapshotNamed(name) < 0 and
             mapTypeState(getSharedCodegenState().varTypes[varIdx]) == "ptr" {
-            let arrayReg = emitLocalVariableLoadImpl(getSharedCodegenState().output,
+            arrayReg = emitLocalVariableLoadImpl(getSharedCodegenState().output,
                 "ptr", getSharedCodegenState().varRegs[varIdx])
+        } else {
+            if varIdx < 0 and boundsSnapshotNamed(name) < 0 {
+                let constIdx = findModuleConstantWithModuleStateImpl(name)
+                if constIdx >= 0 and mapTypeState(getModuleConstSeenTypeWithModuleStateImpl(constIdx)) == "ptr" {
+                    let invSuffix = moduleConstantInvariantLoadSuffixWithModuleStateImpl(constIdx)
+                    let constType = getModuleConstantTypeWithModuleStateImpl(constIdx)
+                    if constType == "ptr" {
+                        arrayReg = emitModuleConstantLoadImpl(getSharedCodegenState().output,
+                            getFeatureRegBoxImpl(), "@" + name, "ptr", invSuffix)
+                    }
+                }
+            }
+        }
+        if arrayReg != "" {
             let nullReg = getNextRegFn(getFeatureRegBoxImpl())
             let suffix = nullReg.substring(1, nullReg.length())
             let loadLabel = "snap_load_" + suffix
@@ -417,6 +443,10 @@ fun emitLoopArraySnapshotsState(ctx: CodegenLoweringContext,
             getSharedCodegenState().output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
             let dataReg = getNextRegFn(getFeatureRegBoxImpl())
             getSharedCodegenState().output.append("  " + dataReg + " = load ptr, ptr " + dataPtrPtrReg + ", !tbaa !104\n")
+            // Array<Int>/Array<Char> push growth can keep only word alignment
+            // after glibc realloc; vector arrays carry explicit 32/16-byte
+            // align attributes on their typed loads and stores.
+            getSharedCodegenState().output.append("  call void @llvm.assume(i1 true) [ \"align\"(ptr " + dataReg + ", i64 8) ]\n")
             getSharedCodegenState().output.append("  br label %" + doneLabel + "\n")
             getSharedCodegenState().output.append(nullLabel + ":\n")
             getSharedCodegenState().output.append("  br label %" + doneLabel + "\n")
@@ -549,8 +579,21 @@ fun whileExprHasScalarLibmCall(borrow expr: ParserExpressionNode, depth: Int) r:
     if depth > 24 { return false }
     if expr.kind == "Call" or expr.kind == "MethodCall" {
         let c = expr.callee
+        // __Exp / expf / seen_math_exp are lowered inline (zero libcall) and
+        // may be unrolled/vectorized freely. All remaining scalar libm calls
+        // disable unrolling so LLVM does not duplicate call-clobber overhead.
         if c == "__Sin" or c == "__Cos" or c == "__Tan" or c == "__Atan2" or
-            c == "__Exp" or c == "__Log" or c == "__Log10" or c == "__Pow" {
+            c == "__Asin" or c == "__Acos" or c == "__Atan" or
+            c == "__Sinh" or c == "__Cosh" or c == "__Tanh" or
+            c == "__Log" or c == "__Log10" or c == "__Pow" or
+            c == "seen_math_sin" or c == "seen_math_cos" or c == "seen_math_tan" or
+            c == "seen_math_asin" or c == "seen_math_acos" or c == "seen_math_atan" or
+            c == "seen_math_atan2" or c == "seen_math_log" or c == "seen_math_log2" or
+            c == "seen_math_log10" or c == "seen_math_pow" or
+            c == "seen_math_sinh" or c == "seen_math_cosh" or c == "seen_math_tanh" or
+            c == "sin" or c == "cos" or c == "tan" or c == "log" or c == "logf" or
+            c == "pow" or c == "powf" or c == "tanh" or c == "tanhf" or
+            c == "atan2" or c == "atan2f" {
             return true
         }
     }

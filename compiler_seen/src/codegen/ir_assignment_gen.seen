@@ -458,9 +458,13 @@ fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder,
         var simdAlign = simdVectorByteSizeImpl(elementType)
         if simdAlign > 32 { simdAlign = 32 }
         if simdAlign < 8 { simdAlign = 8 }
+        var simdTbaa: String = ", !tbaa !105"
+        if simdLlvm.contains("float>") or simdLlvm.contains("double>") {
+            simdTbaa = ", !tbaa !106"
+        }
         let elemPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + simdLlvm + ", ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
-        output.append("  store " + simdLlvm + " " + valueReg + ", ptr " + elemPtrReg + ", align " + simdAlign.toString() + "\n")
+        output.append("  store " + simdLlvm + " " + valueReg + ", ptr " + elemPtrReg + ", align " + simdAlign.toString() + simdTbaa + nestAccessTag(dataPtrReg) + "\n")
         return 1
     }
     if not boundsSiteChecksEnabled() { return 0 }
@@ -468,20 +472,29 @@ fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder,
     if elementType == "Bool" { elementLlvm = "i64" }
     // Class handles are word-sized slots. Their element reads carry no TBAA
     // tag, so neither does this store.
-    if isDeclaredClassElementImpl(elementType, structNames) { elementLlvm = "i64" }
+    let isClassEl = isDeclaredClassElementImpl(elementType, structNames)
+    if isClassEl { elementLlvm = "i64" }
     if isFixedWidthScalarTypeImpl(elementType) { elementLlvm = getFixedWidthScalarLlvmTypeImpl(elementType) }
     if elementLlvm == "" { return 0 }
     var align: String = "8"
     if elementLlvm == "i8" { align = "1" }
     if elementLlvm == "i16" { align = "2" }
     if elementLlvm == "i32" or elementLlvm == "float" { align = "4" }
+    var elemTbaa: String = ""
+    if not isClassEl and elementType != "Bool" {
+        if elementLlvm == "float" or elementLlvm == "double" {
+            elemTbaa = ", !tbaa !106"
+        } else {
+            elemTbaa = ", !tbaa !105"
+        }
+    }
     let storedValueReg = coerceAssignmentStoreValueCoreImpl(output,
         elementLlvm, valueSeenType, valueReg, structNames)
     let elemPtrReg = getNextRegFn(codegenRegBox())
     output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
     var storedText: String = storedValueReg
     if elementLlvm == "float" or elementLlvm == "double" { storedText = normalizeDoubleLiteralForLlvmImpl(storedValueReg) }
-    output.append("  store " + elementLlvm + " " + storedText + ", ptr " + elemPtrReg + ", align " + align + "\n")
+    output.append("  store " + elementLlvm + " " + storedText + ", ptr " + elemPtrReg + ", align " + align + elemTbaa + nestAccessTag(dataPtrReg) + "\n")
     return 1
 }
 

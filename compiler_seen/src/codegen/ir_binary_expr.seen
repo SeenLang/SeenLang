@@ -402,8 +402,10 @@ fun emitAssociativeIntFoldResultImpl(output: StringBuilder,
 fun shouldUseFmaForOperandTypesImpl(leftType: String, rightType: String)
     r: Bool {
 
-    // Fusing a*b+c changes the rounded result, so it needs fast-math.
-    if not fpFastEnabledImpl() { return false }
+    // Strict-IEEE FMA contraction via llvm.fmuladd (single rounding, no reassoc/arcp).
+    // On targets with hardware FMA (x86-64-v3+, arm64) lowers to vfmadd/fmadd;
+    // on targets without FMA lowers to fmul + fadd.
+    if leftType == "Float32" and rightType == "Float32" { return true }
     return leftType == "Float" or rightType == "Float"
 }
 
@@ -414,17 +416,29 @@ fun emitFmaOperandPromotionImpl(output: StringBuilder,
         mapTypeState(seenType), valueReg)
 }
 
-fun emitFmaCallImpl(output: StringBuilder,
+fun emitFmaCallTypedImpl(output: StringBuilder, llvmTy: String, intrinsicName: String,
     aReg: String, bReg: String, cReg: String, comment: String) r: String {
 
     let resultReg = getNextRegFn(codegenRegBox())
-    let aValue = normalizeDoubleLiteralForLlvmImpl(aReg)
-    let bValue = normalizeDoubleLiteralForLlvmImpl(bReg)
-    let cValue = normalizeDoubleLiteralForLlvmImpl(cReg)
+    var aValue: String = aReg
+    var bValue: String = bReg
+    var cValue: String = cReg
+    if llvmTy == "double" or llvmTy == "float" {
+        aValue = normalizeDoubleLiteralForLlvmImpl(aReg)
+        bValue = normalizeDoubleLiteralForLlvmImpl(bReg)
+        cValue = normalizeDoubleLiteralForLlvmImpl(cReg)
+    }
     output.append("  " + resultReg +
-        " = call double @llvm.fmuladd.f64(double " + aValue + ", double " +
-        bValue + ", double " + cValue + ") ; FMA: " + comment + "\n")
+        " = call " + llvmTy + " " + intrinsicName + "(" + llvmTy + " " + aValue + ", " +
+        llvmTy + " " + bValue + ", " + llvmTy + " " + cValue + ") ; FMA: " + comment + "\n")
     return resultReg
+}
+
+fun emitFmaCallImpl(output: StringBuilder,
+    aReg: String, bReg: String, cReg: String, comment: String) r: String {
+
+    return emitFmaCallTypedImpl(output, "double", "@llvm.fmuladd.f64",
+        aReg, bReg, cReg, comment)
 }
 
 fun buildBinaryCseKeyImpl(leftReg: String, operator: String,

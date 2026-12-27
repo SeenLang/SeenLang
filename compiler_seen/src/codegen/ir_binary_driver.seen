@@ -6,7 +6,7 @@ import codegen.ir_autofree_state.{dropFreshOwnerTemporaryState}
 import codegen.ir_codegen_state.{getSharedCodegenState, setBorrowedExpressionRequest}
 import parser.real_parser.{ParserExpressionNode}
 import codegen.ir_binary_emit.{emitPreparedPointerArithmeticBinaryImpl, emitPreparedSimdBinaryExprImpl, emitPreparedSelfComparisonConstResultImpl, emitPreparedIntPeepholeBinaryActionImpl, emitPreparedAssociativeIntFoldResultImpl, emitPreparedFoldedBoolLiteralBinaryResultImpl, emitPreparedFoldedIntLiteralBinaryResultImpl, emitPreparedFloatPeepholeBinaryActionImpl, emitPreparedFmaTripleCallImpl}
-import codegen.ir_binary_expr.{operatorMethodCallState, operatorMethodForBinaryState, isNullLiteralExpressionImpl, isSimdBinaryOperatorImpl, shouldUseFmaForOperandTypesImpl, buildSelfComparisonLogValueImpl, buildBinaryFoldLogValueImpl}
+import codegen.ir_binary_expr.{operatorMethodCallState, operatorMethodForBinaryState, isNullLiteralExpressionImpl, isSimdBinaryOperatorImpl, shouldUseFmaForOperandTypesImpl, emitFmaCallTypedImpl, buildSelfComparisonLogValueImpl, buildBinaryFoldLogValueImpl}
 import codegen.ir_binary_fold_plan.{planBinaryOperandLiteralFactsImpl, isBinaryIntLiteralOperandImpl, planBinaryFoldActionImpl, shouldTryBinaryAssociativeIntFoldImpl, binaryAssociativeIntFoldRewriteCostImpl, shouldApplyBinaryAssociativeIntFoldImpl, planBinaryLiteralComparisonFoldImpl, planBinaryLiteralConstantFoldImpl, planBinaryFloatPeepholeImpl, planBinaryFoldFmaImpl}
 import codegen.ir_binary_membership.{inferDeclaredMembershipElementTypeImpl, shouldInferMembershipArrayLiteralElementImpl, membershipPendingArrayLiteralTypeImpl, membershipNeedleWarningImpl, membershipUnsupportedSetWarningImpl, emitPreparedMembershipContainsImpl}
 import codegen.ir_binary_operand_driver.{lowerBinaryOperandState, generateFlattenedStringConcatState}
@@ -455,6 +455,41 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
     if shouldTrySimdBinaryGateImpl(isSimdVectorTypeImpl(leftType),
         simdBinaryOp) {
         let simdLlvmType = mapTypeState(leftType)
+        if expr.operator == "+" and (leftType.startsWith("f32x") or leftType.startsWith("f64x")) {
+            var fmaVecFn: String = ""
+            if leftType == "f32x4" { fmaVecFn = "@llvm.fmuladd.v4f32" }
+            if leftType == "f32x8" { fmaVecFn = "@llvm.fmuladd.v8f32" }
+            if leftType == "f32x16" { fmaVecFn = "@llvm.fmuladd.v16f32" }
+            if leftType == "f64x2" { fmaVecFn = "@llvm.fmuladd.v2f64" }
+            if leftType == "f64x4" { fmaVecFn = "@llvm.fmuladd.v4f64" }
+            if leftType == "f64x8" { fmaVecFn = "@llvm.fmuladd.v8f64" }
+            if fmaVecFn != "" {
+                if rightExpr.kind == "Binary" and rightExpr.operator == "*" and
+                    binaryExpressionOperandCount(rightExpr) >= 2 and
+                    inferLoweredExpressionType(ctx, rightExpr.operands[0]) == leftType and
+                    inferLoweredExpressionType(ctx, rightExpr.operands[1]) == leftType {
+                    let vA = lowerBinaryOperandState(ctx, rightExpr.operands[0])
+                    let vB = lowerBinaryOperandState(ctx, rightExpr.operands[1])
+                    let vC = lowerBinaryOperandState(ctx, leftExpr)
+                    return BinaryDriverResult.new(
+                        emitFmaCallTypedImpl(getSharedCodegenState().output, simdLlvmType,
+                            fmaVecFn, vA, vB, vC, "simd c + a*b"),
+                        boundsCheckLabelCount, constantsDelta, branchesDelta)
+                }
+                if leftExpr.kind == "Binary" and leftExpr.operator == "*" and
+                    binaryExpressionOperandCount(leftExpr) >= 2 and
+                    inferLoweredExpressionType(ctx, leftExpr.operands[0]) == leftType and
+                    inferLoweredExpressionType(ctx, leftExpr.operands[1]) == leftType {
+                    let vA = lowerBinaryOperandState(ctx, leftExpr.operands[0])
+                    let vB = lowerBinaryOperandState(ctx, leftExpr.operands[1])
+                    let vC = lowerBinaryOperandState(ctx, rightExpr)
+                    return BinaryDriverResult.new(
+                        emitFmaCallTypedImpl(getSharedCodegenState().output, simdLlvmType,
+                            fmaVecFn, vA, vB, vC, "simd a*b + c"),
+                        boundsCheckLabelCount, constantsDelta, branchesDelta)
+                }
+            }
+        }
         let simdLeftReg = lowerBinaryOperandState(ctx, leftExpr)
         let simdRightReg = lowerBinaryOperandState(ctx, rightExpr)
         let simdResult = emitPreparedSimdBinaryExprImpl(getSharedCodegenState().output,

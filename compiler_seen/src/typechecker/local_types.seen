@@ -2939,6 +2939,10 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
             if count > 0 and simdOperationArity(name) == count {
                 return simdOperationResult(name)
             }
+            if name.startsWith("simd_exp_") and count == 1 {
+                let expVec = name.substring(9, name.length())
+                if simdBuiltinLanes(expVec) > 0 { return expVec }
+            }
         }
         if localStartsUppercase(name) {
             return localResolveLocalSpelling(env, registry, name, false)

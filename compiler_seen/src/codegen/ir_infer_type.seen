@@ -551,7 +551,17 @@ fun inferCallExprTypeImpl(callee: String) r: String {
     if armType != "" { return armType }
     let dot = simdX86DotType(callee)
     if dot != "" { return dot }
-    // SIMD shuffle, extract, load, and gather return types
+    // SIMD shuffle, extract, exp, load, and gather return types
+    if callee.startsWith("simd_exp_") {
+        let expT = callee.substring(9, callee.length())
+        if simdBuiltinLanes(expT) > 0 { return expT }
+    }
+    if callee == "expf" or callee == "__Expf" or callee == "seen_math_expf" {
+        return "Float32"
+    }
+    if callee == "seen_math_exp" {
+        return "Float"
+    }
     if callee.startsWith("simd_shuffle_") {
         let shufT = callee.substring(13, callee.length())
         if simdBuiltinLanes(shufT) > 0 { return shufT }

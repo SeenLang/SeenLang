@@ -239,7 +239,8 @@ fun planBinaryFoldFmaImpl(operator: String, leftType: String,
 
     let plan = BinaryFoldFmaPlan.new()
     plan.shouldTryCandidate =
-        operator == "+" and (leftType == "Float" or rightType == "Float")
+        operator == "+" and (leftType == "Float" or rightType == "Float" or
+            (leftType == "Float32" and rightType == "Float32"))
     plan.shouldTryRight = plan.shouldTryCandidate and
         rightKind == "Binary" and rightOperator == "*"
     plan.shouldTryLeft = plan.shouldTryCandidate and

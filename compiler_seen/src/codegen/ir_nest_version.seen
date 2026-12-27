@@ -17,7 +17,8 @@ import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_codegen_type_state.{mapTypeState}
 import codegen.ir_lowering_context.{CodegenLoweringContext, lowerExpression, lowerStatement}
 import codegen.ir_optimization.{getNextRegFn, safetyPanicOnOverflowImpl}
-import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl, findActiveVariableTypeImpl}
+import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, emitModuleConstantLoadImpl, findActiveVariableIndexImpl, findActiveVariableTypeImpl}
+import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstantTypeWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl, moduleConstantInvariantLoadSuffixWithModuleStateImpl}
 import codegen.debug_info_state.{debugInfoActive}
 import codegen.source_coverage_state.{sourceCoverageActive}
 import typechecker.ownership_rules.{disjointCopyExpression}
@@ -40,6 +41,8 @@ class NestPlan {
     var accessKeys: Array<String>
     var accessCounters: Array<Int>
     var accessFixed: Array<Int>
+    var accessOuterCounters: Array<Int>
+    var accessStrides: Array<Int>
     var nested: Bool
 }
 
@@ -50,6 +53,28 @@ fun nestCounterRow(plan: NestPlan, open: Array<Int>, name: String) r: Int {
         i = i - 1
     }
     return -1
+}
+
+fun nestMatchMulCounterStride(borrow expr: ParserExpressionNode, plan: NestPlan, scan: LoopSnapshotScan,
+    open: Array<Int>, names: Array<String>, types: Array<String>, active: Int) r: Array<Int> {
+    let out = Array<Int>()
+    if expr.kind == "Binary" and expr.operator == "*" and expr.operands.length() == 2 {
+        let r0 = nestCounterRow(plan, open, boundsProofVariableName(expr.operands[0]))
+        if r0 >= 0 and rangeInvariant(expr.operands[1], scan, "", names, types, active, 0) {
+            let sRow = plan.fixed.length()
+            plan.fixed.push(disjointCopyExpression(expr.operands[1]))
+            out.push(r0); out.push(sRow)
+            return out
+        }
+        let r1 = nestCounterRow(plan, open, boundsProofVariableName(expr.operands[1]))
+        if r1 >= 0 and rangeInvariant(expr.operands[0], scan, "", names, types, active, 0) {
+            let sRow = plan.fixed.length()
+            plan.fixed.push(disjointCopyExpression(expr.operands[0]))
+            out.push(r1); out.push(sRow)
+            return out
+        }
+    }
+    return out
 }
 
 fun nestRecordAccess(borrow access: ParserExpressionNode, plan: NestPlan, scan: LoopSnapshotScan,
@@ -66,15 +91,41 @@ fun nestRecordAccess(borrow access: ParserExpressionNode, plan: NestPlan, scan: 
     }
     if plan.accessArrays.length() >= 48 { return false }
     var fixedRow = -1
+    var outerRow = -1
+    var strideRow = -1
+    var innerRow = row
     if row < 0 {
-        if not rangeInvariant(access.operands[1], scan, "", names, types, active, 0) { return false }
-        fixedRow = plan.fixed.length()
-        plan.fixed.push(disjointCopyExpression(access.operands[1]))
+        let idxExpr = access.operands[1]
+        if idxExpr.kind == "Binary" and idxExpr.operator == "+" and idxExpr.operands.length() == 2 {
+            let c1 = nestCounterRow(plan, open, boundsProofVariableName(idxExpr.operands[1]))
+            if c1 >= 0 {
+                let m0 = nestMatchMulCounterStride(idxExpr.operands[0], plan, scan, open, names, types, active)
+                if m0.length() == 2 {
+                    outerRow = m0[0]; strideRow = m0[1]; innerRow = c1
+                }
+            }
+            if outerRow < 0 {
+                let c0 = nestCounterRow(plan, open, boundsProofVariableName(idxExpr.operands[0]))
+                if c0 >= 0 {
+                    let m1 = nestMatchMulCounterStride(idxExpr.operands[1], plan, scan, open, names, types, active)
+                    if m1.length() == 2 {
+                        outerRow = m1[0]; strideRow = m1[1]; innerRow = c0
+                    }
+                }
+            }
+        }
+        if outerRow < 0 {
+            if not rangeInvariant(access.operands[1], scan, "", names, types, active, 0) { return false }
+            fixedRow = plan.fixed.length()
+            plan.fixed.push(disjointCopyExpression(access.operands[1]))
+        }
     }
     plan.accessArrays.push(array)
     plan.accessKeys.push(key)
-    plan.accessCounters.push(row)
+    plan.accessCounters.push(innerRow)
     plan.accessFixed.push(fixedRow)
+    plan.accessOuterCounters.push(outerRow)
+    plan.accessStrides.push(strideRow)
     return true
 }
 
@@ -177,7 +228,7 @@ fun planLoopNest(borrow statement: StatementNode, names: Array<String>, types: A
     let plan = NestPlan{ok: false, root: "", counters: Array<String>(), ends: Array<ParserExpressionNode>(),
         fixed: Array<ParserExpressionNode>(), arrays: Array<String>(), written: Array<String>(),
         accessArrays: Array<String>(), accessKeys: Array<String>(), accessCounters: Array<Int>(),
-        accessFixed: Array<Int>(), nested: false}
+        accessFixed: Array<Int>(), accessOuterCounters: Array<Int>(), accessStrides: Array<Int>(), nested: false}
     if statement.kind != "While" { return plan }
     let scan = LoopSnapshotScan{known: Array<String>(), shadowed: Array<String>(),
         assigned: Array<String>(), arrays: Array<String>(), visited: 0}
@@ -231,11 +282,25 @@ fun emitLoopNestVersionState(ctx: CodegenLoweringContext, stmt: StatementNode) r
     let plan = planLoopNest(stmt, getSharedCodegenState().varNames, getSharedCodegenState().varTypes, active)
     if not plan.ok { return "" }
     let slots = Array<String>()
+    let slotIsGlobal = Array<Int>()
+    let slotGlobalIdx = Array<Int>()
     var i = 0
     while i < plan.arrays.length() {
         let index = findActiveVariableIndexImpl(getSharedCodegenState().varNames, active, plan.arrays[i])
-        if index < 0 or mapTypeState(getSharedCodegenState().varTypes[index]) != "ptr" { return "" }
-        slots.push(getSharedCodegenState().varRegs[index])
+        if index >= 0 and mapTypeState(getSharedCodegenState().varTypes[index]) == "ptr" {
+            slots.push(getSharedCodegenState().varRegs[index])
+            slotIsGlobal.push(0)
+            slotGlobalIdx.push(-1)
+        } else {
+            let constIdx = findModuleConstantWithModuleStateImpl(plan.arrays[i])
+            if constIdx < 0 or mapTypeState(getModuleConstSeenTypeWithModuleStateImpl(constIdx)) != "ptr" or
+                getModuleConstantTypeWithModuleStateImpl(constIdx) != "ptr" {
+                return ""
+            }
+            slots.push("@" + plan.arrays[i])
+            slotIsGlobal.push(1)
+            slotGlobalIdx.push(constIdx)
+        }
         i = i + 1
     }
     let rootIndex = findActiveVariableIndexImpl(getSharedCodegenState().varNames, active, plan.root)
@@ -249,7 +314,14 @@ fun emitLoopNestVersionState(ctx: CodegenLoweringContext, stmt: StatementNode) r
     let datas = Array<String>()
     i = 0
     while i < slots.length() {
-        let header = emitLocalVariableLoadImpl(getSharedCodegenState().output, "ptr", slots[i])
+        var header: String = ""
+        if slotIsGlobal[i] == 1 {
+            let invSuffix = moduleConstantInvariantLoadSuffixWithModuleStateImpl(slotGlobalIdx[i])
+            header = emitModuleConstantLoadImpl(getSharedCodegenState().output,
+                getFeatureRegBoxImpl(), slots[i], "ptr", invSuffix)
+        } else {
+            header = emitLocalVariableLoadImpl(getSharedCodegenState().output, "ptr", slots[i])
+        }
         let missing = nestEmit("icmp eq ptr " + header + ", null")
         let tag = missing.substring(1, missing.length())
         getSharedCodegenState().output.append("  br i1 " + missing + ", label %nest_none_" + tag +
@@ -258,6 +330,10 @@ fun emitLoopNestVersionState(ctx: CodegenLoweringContext, stmt: StatementNode) r
         let someLength = nestEmit("load i64, ptr " + lengthSlot + ", !tbaa !108, !range !187")
         let dataSlot = nestEmit("getelementptr inbounds %SeenArray, ptr " + header + ", i32 0, i32 3")
         let someData = nestEmit("load ptr, ptr " + dataSlot + ", !tbaa !104")
+        // Array<Int>/Array<Char> push growth can keep only word alignment
+        // after glibc realloc; vector arrays carry their own 32/16-byte
+        // align attributes on typed loads and stores.
+        getSharedCodegenState().output.append("  call void @llvm.assume(i1 true) [ \"align\"(ptr " + someData + ", i64 8) ]\n")
         getSharedCodegenState().output.append("  br label %nest_have_" + tag + "\nnest_none_" + tag +
             ":\n  br label %nest_have_" + tag + "\nnest_have_" + tag + ":\n")
         let length = nestEmit("phi i64 [ " + someLength + ", %nest_some_" + tag + " ], [ 0, %nest_none_" + tag + " ]")
@@ -285,10 +361,30 @@ fun emitLoopNestVersionState(ctx: CodegenLoweringContext, stmt: StatementNode) r
     while i < plan.accessArrays.length() {
         let row = nestRow(plan.arrays, plan.accessArrays[i])
         var inside: String = ""
-        if plan.accessCounters[i] >= 0 {
-            inside = nestEmit("icmp sle i64 " + ends[plan.accessCounters[i]] + ", " + lengths[row])
+        if plan.accessOuterCounters[i] >= 0 {
+            let endOuter = ends[plan.accessOuterCounters[i]]
+            let endInner = ends[plan.accessCounters[i]]
+            let strideVal = fixed[plan.accessStrides[i]]
+            let outerEmpty = nestEmit("icmp sle i64 " + endOuter + ", 0")
+            let innerEmpty = nestEmit("icmp sle i64 " + endInner + ", 0")
+            let anyEmpty = nestEmit("or i1 " + outerEmpty + ", " + innerEmpty)
+            let safeO = nestEmit("icmp sle i64 " + endOuter + ", 1073741824")
+            let safeI = nestEmit("icmp sle i64 " + endInner + ", 1073741824")
+            let safeS = nestEmit("icmp sle i64 " + strideVal + ", 1073741824")
+            let safeDim = nestAnd(nestAnd(safeO, safeI), safeS)
+            let oM1 = nestEmit("sub i64 " + endOuter + ", 1")
+            let iM1 = nestEmit("sub i64 " + endInner + ", 1")
+            let oStride = nestEmit("mul i64 " + oM1 + ", " + strideVal)
+            let maxIdx = nestEmit("add i64 " + oStride + ", " + iM1)
+            let inLim = nestEmit("icmp slt i64 " + maxIdx + ", " + lengths[row])
+            let nonEmptyOk = nestAnd(safeDim, inLim)
+            inside = nestEmit("or i1 " + anyEmpty + ", " + nonEmptyOk)
         } else {
-            inside = nestEmit("icmp slt i64 " + fixed[plan.accessFixed[i]] + ", " + lengths[row])
+            if plan.accessCounters[i] >= 0 {
+                inside = nestEmit("icmp sle i64 " + ends[plan.accessCounters[i]] + ", " + lengths[row])
+            } else {
+                inside = nestEmit("icmp slt i64 " + fixed[plan.accessFixed[i]] + ", " + lengths[row])
+            }
         }
         all = nestAnd(all, inside)
         i = i + 1

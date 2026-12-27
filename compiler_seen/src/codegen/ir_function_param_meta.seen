@@ -8,7 +8,7 @@ ir_function_param_meta.seen — parameter metadata helpers extracted from
 llvm_ir_gen.seen to keep function pre-registration bookkeeping localized.
 ///
 
-import parser.real_parser.{FunctionNode, parameterConvention}
+import parser.real_parser.{FunctionNode, StatementNode, ParserExpressionNode, parameterConvention}
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_type_mapping.{isDataTypeImpl, mapTypeImpl,
@@ -177,6 +177,71 @@ fun mapFunctionParameterStorageTypeImpl(seenType: String,
     return mapped
 }
 
+fun paramExprUsesNameMutablyImpl(borrow expr: ParserExpressionNode, paramName: String, depth: Int) r: Bool {
+    if depth > 24 { return true }
+    let kind = expr.kind
+    if kind == "None" or kind == "" { return false }
+    if kind == "Variable" or kind == "VarExpr" {
+        if expr.variableName == paramName or expr.literalValue == paramName { return true }
+        return false
+    }
+    if kind == "IndexAccess" and expr.operands.length() == 2 {
+        // Reading param[idx] is read-only; check idx only.
+        if (expr.operands[0].kind == "Variable" or expr.operands[0].kind == "VarExpr") and
+            (expr.operands[0].variableName == paramName or expr.operands[0].literalValue == paramName) {
+            return paramExprUsesNameMutablyImpl(expr.operands[1], paramName, depth + 1)
+        }
+    }
+    if kind == "IndexAssignment" and expr.operands.length() == 2 {
+        if expr.operands[0].kind == "IndexAccess" and expr.operands[0].operands.length() == 2 {
+            let base = expr.operands[0].operands[0]
+            if (base.kind == "Variable" or base.kind == "VarExpr") and
+                (base.variableName == paramName or base.literalValue == paramName) {
+                return true
+            }
+        }
+    }
+    if kind == "MethodCall" and expr.operands.length() == 0 and expr.literalValue == paramName {
+        if (expr.callee == "length" or expr.callee == "len" or expr.callee == "isEmpty") and
+            expr.arguments.length() == 0 {
+            return false
+        }
+        return true
+    }
+    var i = 0
+    while i < expr.operands.length() {
+        if paramExprUsesNameMutablyImpl(expr.operands[i], paramName, depth + 1) { return true }
+        i = i + 1
+    }
+    i = 0
+    while i < expr.arguments.length() {
+        if paramExprUsesNameMutablyImpl(expr.arguments[i], paramName, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+fun paramStmtsUseNameMutablyImpl(borrow stmts: Array<StatementNode>, paramName: String, depth: Int) r: Bool {
+    if depth > 24 { return true }
+    var i = 0
+    while i < stmts.length() {
+        let s = stmts[i]
+        if (s.kind == "Assignment" or s.kind == "Let" or s.kind == "Var") and s.variableName == paramName {
+            return true
+        }
+        if paramExprUsesNameMutablyImpl(s.initializer, paramName, depth + 1) { return true }
+        if paramExprUsesNameMutablyImpl(s.expression, paramName, depth + 1) { return true }
+        if paramExprUsesNameMutablyImpl(s.condition, paramName, depth + 1) { return true }
+        if paramExprUsesNameMutablyImpl(s.loopCondition, paramName, depth + 1) { return true }
+        if paramExprUsesNameMutablyImpl(s.returnValue, paramName, depth + 1) { return true }
+        if paramStmtsUseNameMutablyImpl(s.thenBranch.statements, paramName, depth + 1) { return true }
+        if paramStmtsUseNameMutablyImpl(s.elseBranch.statements, paramName, depth + 1) { return true }
+        if paramStmtsUseNameMutablyImpl(s.loopBody.statements, paramName, depth + 1) { return true }
+        i = i + 1
+    }
+    return false
+}
+
 fun buildFunctionParameterDeclsImpl(fn: FunctionNode, noAliasEnabled: Bool,
     structNames: Array<String>, typeAliasNames: String,
     typeAliasTargets: String, typeAliasCount: Int,
@@ -191,14 +256,26 @@ fun buildFunctionParameterDeclsImpl(fn: FunctionNode, noAliasEnabled: Bool,
         var paramType = mapFunctionParameterTypeImpl(sigTypeName, structNames,
             typeAliasNames, typeAliasTargets, typeAliasCount, enumTypeNames,
             reprCClassNames)
-        if moduleRefParameterUsesInoutSlotImpl(parameterConvention(param), sigTypeName) { paramType = "ptr" }
+        let isInoutRef = moduleRefParameterUsesInoutSlotImpl(parameterConvention(param), sigTypeName)
+        if isInoutRef { paramType = "ptr" }
         let quotedParamArgName = quoteIdentIfNeededImpl(param.name + ".arg")
         // A @linkable object or a link may be reached through any number
         // of links: never promise the optimizer it is unaliased (L4).
-        paramDecls.push(buildFunctionParameterDeclImpl(paramType,
-            quotedParamArgName, noAliasEnabled and
+        let canNoAlias = noAliasEnabled and
             not isLinkTypeName(sigTypeName) and
-            not isLinkableClassName(sigTypeName)))
+            not isLinkableClassName(sigTypeName)
+        var decl = buildFunctionParameterDeclImpl(paramType,
+            quotedParamArgName, canNoAlias)
+        if not isInoutRef and sigTypeName.startsWith("Array<") and
+            (paramType == "ptr" or paramType.startsWith("ptr ")) and
+            fn.body.statements.length() > 0 and
+            not paramStmtsUseNameMutablyImpl(fn.body.statements, param.name, 0) {
+            let pctPos = decl.indexOf("%", 0)
+            if pctPos > 0 {
+                decl = decl.substring(0, pctPos) + "readonly " + decl.substring(pctPos, decl.length())
+            }
+        }
+        paramDecls.push(decl)
         paramIdx = paramIdx + 1
     }
     return paramDecls

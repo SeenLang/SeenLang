@@ -6,6 +6,7 @@ Sub-functions split into ir_decl_runtime.seen, ir_decl_parser.seen, ir_decl_feat
 
 import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn, fpFlagsImpl}
+import codegen.ir_simd_operation_emit.{emitInlineExpF32Impl, emitInlineExpF64Impl}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_decl_late_declares.{moduleBuilderAlreadyDeclaresFunctionCoreImpl}
@@ -79,13 +80,20 @@ fun emitMathBuiltinImpl(output: StringBuilder, regBox: Array<Int>,
         return resultReg
     }
 
-    // 1-arg LLVM intrinsics: __Sin, __Cos, __Exp, __Log, __Log10, __Fabs
-    if funcName == "__Sin" or funcName == "__Cos" or funcName == "__Exp" or funcName == "__Log" or funcName == "__Log10" or funcName == "__Fabs" {
+    // Inline exact exp (no libcall, <= 1 ULP vs libm expf/exp)
+    if funcName == "__Exp" or funcName == "seen_math_exp" {
+        return emitInlineExpF64Impl(output, regBox, doubleArg0, 1)
+    }
+    if funcName == "expf" or funcName == "__Expf" or funcName == "seen_math_expf" {
+        return emitInlineExpF32Impl(output, regBox, doubleArg0, 1)
+    }
+
+    // 1-arg LLVM intrinsics: __Sin, __Cos, __Log, __Log10, __Fabs
+    if funcName == "__Sin" or funcName == "__Cos" or funcName == "__Log" or funcName == "__Log10" or funcName == "__Fabs" {
         let resultReg = getNextRegFn(regBox)
         var intrinsicName = ""
         if funcName == "__Sin" { intrinsicName = "@llvm.sin.f64" }
         if funcName == "__Cos" { intrinsicName = "@llvm.cos.f64" }
-        if funcName == "__Exp" { intrinsicName = "@llvm.exp.f64" }
         if funcName == "__Log" { intrinsicName = "@llvm.log.f64" }
         if funcName == "__Log10" { intrinsicName = "@llvm.log10.f64" }
         if funcName == "__Fabs" { intrinsicName = "@llvm.fabs.f64" }

@@ -236,8 +236,13 @@ fun tryGenerateMathBuiltinCallState(
     ctx: CodegenLoweringContext, expr: ParserExpressionNode, funcName: String) r: String {
 
     let argCount = expr.arguments.length()
-    if not isMathRuntimeCallPlanImpl(funcName) {
-        return ""
+    var resolvedMathName: String = funcName
+    if not isMathRuntimeCallPlanImpl(resolvedMathName) {
+        if isMathRuntimeCallPlanImpl(expr.callee) {
+            resolvedMathName = expr.callee
+        } else {
+            return ""
+        }
     }
     var mArg0: String = ""
     var mArg1: String = ""
@@ -248,7 +253,7 @@ fun tryGenerateMathBuiltinCallState(
         mArg1 = lowerExpression(ctx, expr.arguments[1])
     }
     let mResult = emitMathBuiltinCallImpl(getSharedCodegenState().output, getFeatureRegBoxImpl(),
-        funcName, mArg0, mArg1)
+        resolvedMathName, mArg0, mArg1)
     if mResult != "" {
         return mResult
     }

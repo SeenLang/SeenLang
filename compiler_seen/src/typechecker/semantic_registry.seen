@@ -673,6 +673,7 @@ fun semanticRuntimeIntrinsicResult(name: String) r: String {
         return ""
     }
     if name == "absFloat" { return "Float" }
+    if name == "expf" or name == "__Expf" or name == "seen_math_expf" { return "Float32" }
     if name == "absInt" or name == "minInt" or name == "maxInt" { return "Int" }
     return ""
 }

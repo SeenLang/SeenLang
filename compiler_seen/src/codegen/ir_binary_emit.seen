@@ -3,7 +3,7 @@
 import str.string.{StringBuilder}
 import codegen.ir_codegen_metrics_state.{cseLookup, cseRecord}
 import codegen.ir_egraph_emit.{emitEgraphPeepholeImpl, emitEgraphFloatPeepholeImpl}
-import codegen.ir_binary_expr.{emitPointerArithmeticBinaryImpl, emitSimdBinaryExprImpl, emitSelfComparisonConstResultImpl, emitFoldedBoolLiteralBinaryResultImpl, emitFoldedIntLiteralBinaryResultImpl, emitAssociativeIntFoldResultImpl, emitFmaOperandPromotionImpl, emitFmaCallImpl, buildBinaryCseKeyImpl}
+import codegen.ir_binary_expr.{emitPointerArithmeticBinaryImpl, emitSimdBinaryExprImpl, emitSelfComparisonConstResultImpl, emitFoldedBoolLiteralBinaryResultImpl, emitFoldedIntLiteralBinaryResultImpl, emitAssociativeIntFoldResultImpl, emitFmaOperandPromotionImpl, emitFmaCallImpl, emitFmaCallTypedImpl, buildBinaryCseKeyImpl}
 import codegen.ir_binary_plan.{shouldWidenIntegerBinaryOperandsForI64Impl}
 import codegen.ir_type_ops.{emitBinaryOpImpl}
 import codegen.ir_codegen_type_state.{mapTypeState}
@@ -90,6 +90,10 @@ fun emitPreparedFmaTripleCallImpl(output: StringBuilder,
     bType: String, cReg: String, cType: String, comment: String)
     r: String {
 
+    if aType == "Float32" and bType == "Float32" and cType == "Float32" {
+        return emitFmaCallTypedImpl(output, "float", "@llvm.fmuladd.f32",
+            aReg, bReg, cReg, comment)
+    }
     let promotedA = emitFmaOperandPromotionImpl(output, aReg, aType)
     let promotedB = emitFmaOperandPromotionImpl(output, bReg, bType)
     let promotedC = emitFmaOperandPromotionImpl(output, cReg, cType)

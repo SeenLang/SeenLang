@@ -311,6 +311,19 @@ fun generateCallState(ctx: CodegenLoweringContext,
             lowLevelBuiltinResult.boundsCheckLabelCount)
     }
 
+    // Inline exact exp (expf / seen_math_exp / __Exp) lowers inline even when
+    // declared as a runtime/C extern (just like wrapping arithmetic primitives).
+    if funcName == "seen_math_exp" or funcName == "seen_math_expf" or
+        funcName == "expf" or funcName == "__Exp" or funcName == "__Expf" or
+        expr.callee == "seen_math_exp" or expr.callee == "seen_math_expf" or
+        expr.callee == "expf" {
+        let inlineExpResult = tryGenerateMathBuiltinCallState(ctx, expr, funcName)
+        if inlineExpResult != "" {
+            return CallDriverResult.new(inlineExpResult,
+                lowLevelBuiltinResult.boundsCheckLabelCount)
+        }
+    }
+
     // A resolved declaration, including an ABI-preserving root/std import,
     // is a real call target rather than a spelling-based math intrinsic.
     if moduleSourceDeclarationOwnerImpl(expr.callee) == "" {

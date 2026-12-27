@@ -2938,7 +2938,7 @@ fun removePathIfExists(path: String) r: Void {
 }
 
 fun packageClientExpectedVersion() r: String {
-    return "0.24.4"
+    return "0.25.0"
 }
 
 fun packageCompatibilityExpectedInputs() r: CompatibilityReleaseInputs {
@@ -17528,11 +17528,14 @@ fun compileOptimizeModulesPhase(
                     g_objectManifestPath == "" {
                     optPasses = "function(sroa,instcombine<no-verify-fixpoint>,simplifycfg)," + pgoPasses + "internalize," + moduleDefaultPipeline + "<O3>,function(loop-unroll-and-jam)"
                     optThreshold = "1500"
+                    if g_releaseMode {
+                        optThreshold = "2500"
+                    }
                     optInternalize = " -internalize-public-api-list=main"
                 } else {
                     var inlineThreshold = "1000"
                     if g_releaseMode {
-                        inlineThreshold = "2000"
+                        inlineThreshold = "2500"
                     }
                     optPasses = "function(sroa,instcombine<no-verify-fixpoint>,simplifycfg)," + pgoPasses + moduleDefaultPipeline + "<O3>,function(loop-interchange,loop-unroll-and-jam)"
                     optThreshold = inlineThreshold
@@ -17617,9 +17620,18 @@ fun compileOptimizeModulesPhase(
                     mainCompilerShellQuote(pollyFile) + " " +
                     mainCompilerShellQuote(optFile) + ") || true\n"
             }
+            let useFullReleaseLto = g_releaseMode and g_fastMode == 0 and
+                g_O2Mode == 0 and g_picMode == 0 and normalizedCrossTarget == "" and
+                modulePaths.length() <= 64 and
+                g_objectManifestPath == "" and pgoMode == ""
             var moduleObjCmd = llvmOptScriptTool + " --thinlto-bc " +
                 mainCompilerShellQuote(optFile) + " -o " +
                 mainCompilerShellQuote(objFile)
+            if useFullReleaseLto {
+                moduleObjCmd = llvmOptScriptTool + " " +
+                    mainCompilerShellQuote(optFile) + " -o " +
+                    mainCompilerShellQuote(objFile)
+            }
             let fastArm64Llc = normalizedCrossTarget == "linux-arm64" or
                 normalizedCrossTarget == "macos-arm64" or
                 normalizedCrossTarget == "ios-arm64" or
@@ -18481,9 +18493,18 @@ fun compileLinkPhase(
                     " " + clangMarch +
                     " -Wl,-dead_strip -Wno-unused-command-line-argument "
             } else {
-                linkCmd = "clang -O3 -flto=thin " + darwinThinltoFlag +
-                    " " + clangMarch +
-                    " -Wl,-dead_strip" + fpContractClangOption() + " -Wno-unused-command-line-argument "
+                let useFullReleaseLinkLto = g_releaseMode and g_picMode == 0 and
+                    modulePaths.length() <= 64 and
+                    g_objectManifestPath == "" and pgoMode == ""
+                if useFullReleaseLinkLto {
+                    linkCmd = "clang -O3 -flto=full " + darwinThinltoFlag +
+                        " " + clangMarch +
+                        " -Wl,-dead_strip" + fpContractClangOption() + " -Wno-unused-command-line-argument -mllvm -inline-threshold=2500 "
+                } else {
+                    linkCmd = "clang -O3 -flto=thin " + darwinThinltoFlag +
+                        " " + clangMarch +
+                        " -Wl,-dead_strip" + fpContractClangOption() + " -Wno-unused-command-line-argument "
+                }
             }
         }
     } else {
@@ -18496,9 +18517,18 @@ fun compileLinkPhase(
                     lldThinltoFlag + " " + clangMarch +
                     " -Wl,--gc-sections -Wno-unused-command-line-argument "
             } else {
-                linkCmd = "clang -O3 -flto=thin -fuse-ld=lld " +
-                    lldThinltoFlag + " " + clangMarch +
-                    " -Wl,--gc-sections" + fpContractClangOption() + " -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
+                let useFullReleaseLinkLto = g_releaseMode and g_picMode == 0 and
+                    modulePaths.length() <= 64 and
+                    g_objectManifestPath == "" and pgoMode == ""
+                if useFullReleaseLinkLto {
+                    linkCmd = "clang -O3 -flto=full -fuse-ld=lld -Wl,--lto-O3 " +
+                        clangMarch +
+                        " -Wl,--gc-sections" + fpContractClangOption() + " -Wno-unused-command-line-argument -mllvm -inline-threshold=2500 "
+                } else {
+                    linkCmd = "clang -O3 -flto=thin -fuse-ld=lld " +
+                        lldThinltoFlag + " " + clangMarch +
+                        " -Wl,--gc-sections" + fpContractClangOption() + " -Wno-unused-command-line-argument -mllvm -inline-threshold=1500 "
+                }
             }
             if clangMarch == "-march=native" {
                 let nativeFeatures = nativeLtoFeatureList()
@@ -21720,7 +21750,7 @@ fun runScriptCommand(inputFile: String, useAot: Bool, verbose: Bool,
 }
 
 fun seenCompilerVersion() r: String {
-    return "0.24.4"
+    return "0.25.0"
 }
 
 fun printVersion() r: Void {

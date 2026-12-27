@@ -7,20 +7,18 @@ ML-guided inline decision based on body size and call count.
 Returns: "always", "hint", "noinline", or "" (no opinion).
 ///
 fun mlShouldInline(bodySize: Int, callCount: Int) r: String {
-    // Tiny functions: always inline regardless of call count
-    if bodySize < 5 { return "always" }
-    // Small functions (< 10 stmts): always inline - covers GCD, min/max, accumulate patterns
-    if bodySize < 10 { return "always" }
-    // Small hot functions: always inline
-    if bodySize < 20 and callCount >= 3 { return "always" }
-    // Small cold functions: hint
-    if bodySize < 20 { return "hint" }
-    // Medium functions: only hint if hot
-    if bodySize <= 50 and callCount >= 5 { return "hint" }
+    // Tiny and small functions (< 12 stmts): always inline regardless of call count
+    if bodySize < 12 { return "always" }
+    // Small hot functions (covers matvec, dot, rmsnorm, softmax helpers): always inline
+    if bodySize <= 28 and callCount >= 2 { return "always" }
+    // Small cold functions: hint so LLVM can inline when profitable
+    if bodySize <= 32 { return "hint" }
+    // Medium functions: hint when called in hot paths
+    if bodySize <= 64 and callCount >= 3 { return "hint" }
     // Medium functions: no opinion if not hot
-    if bodySize <= 50 { return "" }
-    // Large functions: discourage inlining
-    if bodySize > 150 { return "noinline" }
+    if bodySize <= 64 { return "" }
+    // Very large functions: discourage inlining
+    if bodySize > 250 { return "noinline" }
     return ""
 }
 
@@ -44,10 +42,11 @@ hasFloatOps: 1 if function has float operations, 0 otherwise (encourages inlinin
 ///
 fun mlShouldInlineWeighted(bodySize: Int, callCount: Int, hasLoops: Int, nestingDepth: Int) r: String {
     if not g_mlWeightsActive {
-        // Cost-aware fallback: adjust effective size based on content
+        // Cost-aware fallback: adjust effective size based on content.
+        // Single-loop small helpers (<= 30 stmts) are NOT penalized so inlining
+        // exposes caller array bounds and alias facts to LLVM.
         var effectiveSize = bodySize
-        // Loop-heavy functions: inflate cost (discourage inlining) - loops expand at call site
-        if hasLoops > 0 {
+        if hasLoops > 0 and (nestingDepth >= 2 or bodySize > 30) {
             effectiveSize = bodySize + bodySize * nestingDepth / 2
         }
         return mlShouldInline(effectiveSize, callCount)

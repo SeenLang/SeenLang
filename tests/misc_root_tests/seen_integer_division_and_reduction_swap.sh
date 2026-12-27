@@ -49,14 +49,46 @@ for mode in --fast --release; do
     build "$F/empty_divisor.seen" "empty$mode" "$mode"
     passes "empty$mode" "empty 0"
 done
-# The swap really happened, and only on nests of the shape.
+# The swap really happened, and only on nests of the shape. A loop-nest
+# versioned nest emits its checked and fallback variants, so assert per
+# function instead of pinning a raw marker total.
+function_ir() {
+    awk -v fn="$1" '
+        $0 ~ ("^define .*@" fn "\\(") ||
+            $0 ~ ("^define .*_" fn "\\(") { inside = 1 }
+        inside { print }
+        inside && /^}/ { exit }
+    ' "$2"/*.ll
+}
+function_has_marker() {
+    local body
+    body=$(function_ir "$1" "$2")
+    case "$body" in
+        *"$3"*) return 0 ;;
+    esac
+    return 1
+}
 mkdir -p "$WORK/ir"
 bash "$ATTESTED" "$COMPILER" compile "$ROOT/$F/exact.seen" "$WORK/ir-only" --fast --no-cache \
     --emit-module-ir-dir "$WORK/ir" --stop-after-ir >"$WORK/ir.log" 2>&1 || fail "emit IR"
-[ "$(cat "$WORK"/ir/*.ll | grep -c '; reduction-swap:')" -eq 3 ] || fail "expected three swapped nests"
+for fn in multiply apply counts; do
+    function_has_marker "$fn" "$WORK/ir" '; reduction-swap:' ||
+        fail "expected swapped nest in $fn"
+done
+for fn in multiplyPlain applyPlain; do
+    if function_has_marker "$fn" "$WORK/ir" '; reduction-swap:'; then
+        fail "unexpected swapped nest in $fn"
+    fi
+done
 mkdir -p "$WORK/nest-ir"
 bash "$ATTESTED" "$COMPILER" compile "$ROOT/$F/nest.seen" "$WORK/nest-only" --fast --no-cache \
     --emit-module-ir-dir "$WORK/nest-ir" --stop-after-ir >"$WORK/nest-ir.log" 2>&1 || fail "emit nest IR"
-# pairs and step qualify; `hidden` shadows its counter and must not.
-[ "$(cat "$WORK"/nest-ir/*.ll | grep -c '; loop-nest-version:')" -eq 2 ] || fail "expected two nest versions"
+# pairs, pairsPlain and step qualify; `hidden` shadows its counter and must not.
+for fn in pairs pairsPlain step; do
+    function_has_marker "$fn" "$WORK/nest-ir" '; loop-nest-version:' ||
+        fail "expected nest version in $fn"
+done
+if function_has_marker hidden "$WORK/nest-ir" '; loop-nest-version:'; then
+    fail "hidden shadowed counter must not be versioned"
+fi
 echo "PASS: integer division semantics and exact loop rewrites"

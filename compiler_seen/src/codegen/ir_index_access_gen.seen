@@ -161,8 +161,30 @@ fun arrayInlineElementAlignImpl(elementLlvm: String) r: String {
     if elementLlvm == "i8" { return "1" }
     if elementLlvm == "i16" { return "2" }
     if elementLlvm == "i32" or elementLlvm == "float" { return "4" }
-    if elementLlvm.startsWith("<") { return "16" }
+    if elementLlvm.startsWith("<") {
+        // 256-bit and 512-bit vectors: backing buffers are 32-byte aligned.
+        if elementLlvm == "<8 x float>" or elementLlvm == "<16 x float>" or
+            elementLlvm == "<4 x double>" or elementLlvm == "<8 x double>" or
+            elementLlvm == "<8 x i32>" or elementLlvm == "<16 x i32>" or
+            elementLlvm == "<4 x i64>" or elementLlvm == "<8 x i64>" {
+            return "32"
+        }
+        return "16"
+    }
     return "8"
+}
+
+fun arrayElementTbaaTagImpl(elementLlvm: String) r: String {
+    if elementLlvm == "double" or elementLlvm == "float" or
+        elementLlvm.contains("float>") or elementLlvm.contains("double>") {
+        return ", !tbaa !106"
+    }
+    if elementLlvm == "i64" or elementLlvm == "i32" or elementLlvm == "i16" or elementLlvm == "i8" or
+        elementLlvm.contains("i32>") or elementLlvm.contains("i64>") or
+        elementLlvm.contains("i16>") or elementLlvm.contains("i8>") {
+        return ", !tbaa !105"
+    }
+    return ""
 }
 
 // Element read through a data pointer already in a register.
@@ -171,8 +193,9 @@ fun emitArrayElementLoadAtDataImpl(output: StringBuilder, regBox: Array<Int>,
     let elementLlvm = arrayInlineElementLlvmTypeImpl(arrayType)
     if elementLlvm == "" { return "" }
     var tbaa: String = ""
-    if arrayType == "Array<Int>" { tbaa = ", !tbaa !105" }
-    if arrayType == "Array<Float>" { tbaa = ", !tbaa !106" }
+    if arrayType != "Array<Bool>" and arrayType != "Array<Char>" {
+        tbaa = arrayElementTbaaTagImpl(elementLlvm)
+    }
     let elemPtrReg = getNextRegFn(regBox)
     output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + elementLlvm + ", ptr " +
         dataPtrReg + ", i64 " + indexReg + "\n")

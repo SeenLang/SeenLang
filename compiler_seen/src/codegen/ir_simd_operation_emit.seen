@@ -130,3 +130,294 @@ fun emitPortableSimdPermuteImpl(output: StringBuilder, regs: Array<Int>, args: A
     }
     return result
 }
+
+fun inlineMathConstLitImpl(scalarTy: String, scalarLit: String, lanes: Int) r: String {
+    if lanes <= 1 { return scalarLit }
+    var text: String = "<"
+    var i = 0
+    while i < lanes {
+        if i > 0 { text = text + ", " }
+        text = text + scalarTy + " " + scalarLit
+        i = i + 1
+    }
+    return text + ">"
+}
+
+fun inlineMathIntLitImpl(intScalarTy: String, value: String, lanes: Int) r: String {
+    if lanes <= 1 { return value }
+    var text: String = "<"
+    var i = 0
+    while i < lanes {
+        if i > 0 { text = text + ", " }
+        text = text + intScalarTy + " " + value
+        i = i + 1
+    }
+    return text + ">"
+}
+
+fun inlineMathFmuladdNameImpl(scalarTy: String, lanes: Int) r: String {
+    if scalarTy == "float" {
+        if lanes <= 1 { return "@llvm.fmuladd.f32" }
+        return "@llvm.fmuladd.v" + lanes.toString() + "f32"
+    }
+    if lanes <= 1 { return "@llvm.fmuladd.f64" }
+    return "@llvm.fmuladd.v" + lanes.toString() + "f64"
+}
+
+fun inlineMathRintNameImpl(scalarTy: String, lanes: Int) r: String {
+    if scalarTy == "float" {
+        if lanes <= 1 { return "@llvm.rint.f32" }
+        return "@llvm.rint.v" + lanes.toString() + "f32"
+    }
+    if lanes <= 1 { return "@llvm.rint.f64" }
+    return "@llvm.rint.v" + lanes.toString() + "f64"
+}
+
+/// Emit inline exact exp for float or <N x float> (<= 1 ULP vs libm expf).
+/// Uses 3-part Cody-Waite range reduction + degree-7 Horner polynomial +
+/// branchless split-exponent 2^n1 * 2^n2 scaling (handles subnormals & overflow).
+fun emitInlineExpF32Impl(output: StringBuilder, regBox: Array<Int>,
+    xReg: String, lanes: Int) r: String {
+
+    var ty: String = "float"
+    var ity: String = "i32"
+    var bty: String = "i1"
+    if lanes > 1 {
+        let ls = lanes.toString()
+        ty = "<" + ls + " x float>"
+        ity = "<" + ls + " x i32>"
+        bty = "<" + ls + " x i1>"
+    }
+    let fmaFn = inlineMathFmuladdNameImpl("float", lanes)
+    let rintFn = inlineMathRintNameImpl("float", lanes)
+
+    let cMinX = inlineMathConstLitImpl("float", "0xC05A000000000000", lanes)
+    let cMaxX = inlineMathConstLitImpl("float", "0x4056400000000000", lanes)
+    let cZero = inlineMathConstLitImpl("float", "0.0", lanes)
+    let cOne = inlineMathConstLitImpl("float", "1.0", lanes)
+    let cInf = inlineMathConstLitImpl("float", "0x7FF0000000000000", lanes)
+
+    let isNan = getNextRegFn(regBox)
+    output.append("  " + isNan + " = fcmp uno " + ty + " " + xReg + ", " + xReg + "\n")
+    let xNoNan = getNextRegFn(regBox)
+    output.append("  " + xNoNan + " = select " + bty + " " + isNan + ", " + ty + " " + cZero + ", " + ty + " " + xReg + "\n")
+    let ltMin = getNextRegFn(regBox)
+    output.append("  " + ltMin + " = fcmp olt " + ty + " " + xNoNan + ", " + cMinX + "\n")
+    let xLow = getNextRegFn(regBox)
+    output.append("  " + xLow + " = select " + bty + " " + ltMin + ", " + ty + " " + cMinX + ", " + ty + " " + xNoNan + "\n")
+    let gtMax = getNextRegFn(regBox)
+    output.append("  " + gtMax + " = fcmp ogt " + ty + " " + xLow + ", " + cMaxX + "\n")
+    let xc = getNextRegFn(regBox)
+    output.append("  " + xc + " = select " + bty + " " + gtMax + ", " + ty + " " + cMaxX + ", " + ty + " " + xLow + "\n")
+
+    let cInvLn2 = inlineMathConstLitImpl("float", "0x3FF7154760000000", lanes)
+    let scaled = getNextRegFn(regBox)
+    output.append("  " + scaled + " = fmul " + ty + " " + xc + ", " + cInvLn2 + "\n")
+    let nf = getNextRegFn(regBox)
+    output.append("  " + nf + " = call " + ty + " " + rintFn + "(" + ty + " " + scaled + ")\n")
+
+    let cNegLn2Hi = inlineMathConstLitImpl("float", "0xBFE62E4000000000", lanes)
+    let cNegLn2Mid = inlineMathConstLitImpl("float", "0xBEB7F7D180000000", lanes)
+    let cNegLn2Lo = inlineMathConstLitImpl("float", "0xBD4ED152A0000000", lanes)
+    let r1 = getNextRegFn(regBox)
+    output.append("  " + r1 + " = call " + ty + " " + fmaFn + "(" + ty + " " + nf + ", " + ty + " " + cNegLn2Hi + ", " + ty + " " + xc + ")\n")
+    let r2 = getNextRegFn(regBox)
+    output.append("  " + r2 + " = call " + ty + " " + fmaFn + "(" + ty + " " + nf + ", " + ty + " " + cNegLn2Mid + ", " + ty + " " + r1 + ")\n")
+    let r = getNextRegFn(regBox)
+    output.append("  " + r + " = call " + ty + " " + fmaFn + "(" + ty + " " + nf + ", " + ty + " " + cNegLn2Lo + ", " + ty + " " + r2 + ")\n")
+
+    let c7 = inlineMathConstLitImpl("float", "0x3F2A01A020000000", lanes)
+    let c6 = inlineMathConstLitImpl("float", "0x3F56C16C20000000", lanes)
+    let c5 = inlineMathConstLitImpl("float", "0x3F81111120000000", lanes)
+    let c4 = inlineMathConstLitImpl("float", "0x3FA5555560000000", lanes)
+    let c3 = inlineMathConstLitImpl("float", "0x3FC5555560000000", lanes)
+    let c2 = inlineMathConstLitImpl("float", "0x3FE0000000000000", lanes)
+
+    let p6 = getNextRegFn(regBox)
+    output.append("  " + p6 + " = call " + ty + " " + fmaFn + "(" + ty + " " + c7 + ", " + ty + " " + r + ", " + ty + " " + c6 + ")\n")
+    let p5 = getNextRegFn(regBox)
+    output.append("  " + p5 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p6 + ", " + ty + " " + r + ", " + ty + " " + c5 + ")\n")
+    let p4 = getNextRegFn(regBox)
+    output.append("  " + p4 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p5 + ", " + ty + " " + r + ", " + ty + " " + c4 + ")\n")
+    let p3 = getNextRegFn(regBox)
+    output.append("  " + p3 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p4 + ", " + ty + " " + r + ", " + ty + " " + c3 + ")\n")
+    let p2 = getNextRegFn(regBox)
+    output.append("  " + p2 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p3 + ", " + ty + " " + r + ", " + ty + " " + c2 + ")\n")
+    let rsq = getNextRegFn(regBox)
+    output.append("  " + rsq + " = fmul " + ty + " " + r + ", " + r + "\n")
+    let rp = getNextRegFn(regBox)
+    output.append("  " + rp + " = call " + ty + " " + fmaFn + "(" + ty + " " + rsq + ", " + ty + " " + p2 + ", " + ty + " " + r + ")\n")
+    let poly = getNextRegFn(regBox)
+    output.append("  " + poly + " = fadd " + ty + " " + rp + ", " + cOne + "\n")
+
+    let cOneI = inlineMathIntLitImpl("i32", "1", lanes)
+    let cBias = inlineMathIntLitImpl("i32", "127", lanes)
+    let cShift = inlineMathIntLitImpl("i32", "23", lanes)
+    let ni = getNextRegFn(regBox)
+    output.append("  " + ni + " = fptosi " + ty + " " + nf + " to " + ity + "\n")
+    let n1 = getNextRegFn(regBox)
+    output.append("  " + n1 + " = ashr " + ity + " " + ni + ", " + cOneI + "\n")
+    let n2 = getNextRegFn(regBox)
+    output.append("  " + n2 + " = sub " + ity + " " + ni + ", " + n1 + "\n")
+    let e1 = getNextRegFn(regBox)
+    output.append("  " + e1 + " = add " + ity + " " + n1 + ", " + cBias + "\n")
+    let e2 = getNextRegFn(regBox)
+    output.append("  " + e2 + " = add " + ity + " " + n2 + ", " + cBias + "\n")
+    let b1 = getNextRegFn(regBox)
+    output.append("  " + b1 + " = shl " + ity + " " + e1 + ", " + cShift + "\n")
+    let b2 = getNextRegFn(regBox)
+    output.append("  " + b2 + " = shl " + ity + " " + e2 + ", " + cShift + "\n")
+    let s1 = getNextRegFn(regBox)
+    output.append("  " + s1 + " = bitcast " + ity + " " + b1 + " to " + ty + "\n")
+    let s2 = getNextRegFn(regBox)
+    output.append("  " + s2 + " = bitcast " + ity + " " + b2 + " to " + ty + "\n")
+    let scaled1 = getNextRegFn(regBox)
+    output.append("  " + scaled1 + " = fmul " + ty + " " + poly + ", " + s1 + "\n")
+    let scaled2 = getNextRegFn(regBox)
+    output.append("  " + scaled2 + " = fmul " + ty + " " + scaled1 + ", " + s2 + "\n")
+
+    let cOv = inlineMathConstLitImpl("float", "0x40562E4300000000", lanes)
+    let cUn = inlineMathConstLitImpl("float", "0xC059FE36A0000000", lanes)
+    let isOv = getNextRegFn(regBox)
+    output.append("  " + isOv + " = fcmp oge " + ty + " " + xReg + ", " + cOv + "\n")
+    let resOv = getNextRegFn(regBox)
+    output.append("  " + resOv + " = select " + bty + " " + isOv + ", " + ty + " " + cInf + ", " + ty + " " + scaled2 + "\n")
+    let isUn = getNextRegFn(regBox)
+    output.append("  " + isUn + " = fcmp ole " + ty + " " + xReg + ", " + cUn + "\n")
+    let resUn = getNextRegFn(regBox)
+    output.append("  " + resUn + " = select " + bty + " " + isUn + ", " + ty + " " + cZero + ", " + ty + " " + resOv + "\n")
+    let resFinal = getNextRegFn(regBox)
+    output.append("  " + resFinal + " = select " + bty + " " + isNan + ", " + ty + " " + xReg + ", " + ty + " " + resUn + "\n")
+    return resFinal
+}
+
+/// Emit inline exact exp for double or <N x double> (<= 1 ULP vs libm exp).
+fun emitInlineExpF64Impl(output: StringBuilder, regBox: Array<Int>,
+    xReg: String, lanes: Int) r: String {
+
+    var ty: String = "double"
+    var ity: String = "i64"
+    var bty: String = "i1"
+    if lanes > 1 {
+        let ls = lanes.toString()
+        ty = "<" + ls + " x double>"
+        ity = "<" + ls + " x i64>"
+        bty = "<" + ls + " x i1>"
+    }
+    let fmaFn = inlineMathFmuladdNameImpl("double", lanes)
+    let rintFn = inlineMathRintNameImpl("double", lanes)
+
+    let cMinX = inlineMathConstLitImpl("double", "0xC087500000000000", lanes)
+    let cMaxX = inlineMathConstLitImpl("double", "0x4086300000000000", lanes)
+    let cZero = inlineMathConstLitImpl("double", "0.0", lanes)
+    let cOne = inlineMathConstLitImpl("double", "1.0", lanes)
+    let cInf = inlineMathConstLitImpl("double", "0x7FF0000000000000", lanes)
+
+    let isNan = getNextRegFn(regBox)
+    output.append("  " + isNan + " = fcmp uno " + ty + " " + xReg + ", " + xReg + "\n")
+    let xNoNan = getNextRegFn(regBox)
+    output.append("  " + xNoNan + " = select " + bty + " " + isNan + ", " + ty + " " + cZero + ", " + ty + " " + xReg + "\n")
+    let ltMin = getNextRegFn(regBox)
+    output.append("  " + ltMin + " = fcmp olt " + ty + " " + xNoNan + ", " + cMinX + "\n")
+    let xLow = getNextRegFn(regBox)
+    output.append("  " + xLow + " = select " + bty + " " + ltMin + ", " + ty + " " + cMinX + ", " + ty + " " + xNoNan + "\n")
+    let gtMax = getNextRegFn(regBox)
+    output.append("  " + gtMax + " = fcmp ogt " + ty + " " + xLow + ", " + cMaxX + "\n")
+    let xc = getNextRegFn(regBox)
+    output.append("  " + xc + " = select " + bty + " " + gtMax + ", " + ty + " " + cMaxX + ", " + ty + " " + xLow + "\n")
+
+    let cInvLn2 = inlineMathConstLitImpl("double", "0x3FF71547652B82FE", lanes)
+    let scaled = getNextRegFn(regBox)
+    output.append("  " + scaled + " = fmul " + ty + " " + xc + ", " + cInvLn2 + "\n")
+    let nf = getNextRegFn(regBox)
+    output.append("  " + nf + " = call " + ty + " " + rintFn + "(" + ty + " " + scaled + ")\n")
+
+    let cNegLn2Hi = inlineMathConstLitImpl("double", "0xBFE62E42FEFA0000", lanes)
+    let cNegLn2Lo = inlineMathConstLitImpl("double", "0xBD7CF79ABC9E3B3A", lanes)
+    let r1 = getNextRegFn(regBox)
+    output.append("  " + r1 + " = call " + ty + " " + fmaFn + "(" + ty + " " + nf + ", " + ty + " " + cNegLn2Hi + ", " + ty + " " + xc + ")\n")
+    let r = getNextRegFn(regBox)
+    output.append("  " + r + " = call " + ty + " " + fmaFn + "(" + ty + " " + nf + ", " + ty + " " + cNegLn2Lo + ", " + ty + " " + r1 + ")\n")
+
+    let c13 = inlineMathConstLitImpl("double", "0x3DE6124613A86D09", lanes)
+    let c12 = inlineMathConstLitImpl("double", "0x3E21EED8EFF8D898", lanes)
+    let c11 = inlineMathConstLitImpl("double", "0x3E5AE64567F544E4", lanes)
+    let c10 = inlineMathConstLitImpl("double", "0x3E927E4FB7789F5C", lanes)
+    let c9 = inlineMathConstLitImpl("double", "0x3EC71DE3A556C734", lanes)
+    let c8 = inlineMathConstLitImpl("double", "0x3EFA01A01A01A01A", lanes)
+    let c7 = inlineMathConstLitImpl("double", "0x3F2A01A01A01A01A", lanes)
+    let c6 = inlineMathConstLitImpl("double", "0x3F56C16C16C16C17", lanes)
+    let c5 = inlineMathConstLitImpl("double", "0x3F81111111111111", lanes)
+    let c4 = inlineMathConstLitImpl("double", "0x3FA5555555555555", lanes)
+    let c3 = inlineMathConstLitImpl("double", "0x3FC5555555555555", lanes)
+    let c2 = inlineMathConstLitImpl("double", "0x3FE0000000000000", lanes)
+
+    let p12 = getNextRegFn(regBox)
+    output.append("  " + p12 + " = call " + ty + " " + fmaFn + "(" + ty + " " + c13 + ", " + ty + " " + r + ", " + ty + " " + c12 + ")\n")
+    let p11 = getNextRegFn(regBox)
+    output.append("  " + p11 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p12 + ", " + ty + " " + r + ", " + ty + " " + c11 + ")\n")
+    let p10 = getNextRegFn(regBox)
+    output.append("  " + p10 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p11 + ", " + ty + " " + r + ", " + ty + " " + c10 + ")\n")
+    let p9 = getNextRegFn(regBox)
+    output.append("  " + p9 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p10 + ", " + ty + " " + r + ", " + ty + " " + c9 + ")\n")
+    let p8 = getNextRegFn(regBox)
+    output.append("  " + p8 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p9 + ", " + ty + " " + r + ", " + ty + " " + c8 + ")\n")
+    let p7 = getNextRegFn(regBox)
+    output.append("  " + p7 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p8 + ", " + ty + " " + r + ", " + ty + " " + c7 + ")\n")
+    let p6 = getNextRegFn(regBox)
+    output.append("  " + p6 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p7 + ", " + ty + " " + r + ", " + ty + " " + c6 + ")\n")
+    let p5 = getNextRegFn(regBox)
+    output.append("  " + p5 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p6 + ", " + ty + " " + r + ", " + ty + " " + c5 + ")\n")
+    let p4 = getNextRegFn(regBox)
+    output.append("  " + p4 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p5 + ", " + ty + " " + r + ", " + ty + " " + c4 + ")\n")
+    let p3 = getNextRegFn(regBox)
+    output.append("  " + p3 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p4 + ", " + ty + " " + r + ", " + ty + " " + c3 + ")\n")
+    let p2 = getNextRegFn(regBox)
+    output.append("  " + p2 + " = call " + ty + " " + fmaFn + "(" + ty + " " + p3 + ", " + ty + " " + r + ", " + ty + " " + c2 + ")\n")
+    let rsq = getNextRegFn(regBox)
+    output.append("  " + rsq + " = fmul " + ty + " " + r + ", " + r + "\n")
+    let rp = getNextRegFn(regBox)
+    output.append("  " + rp + " = call " + ty + " " + fmaFn + "(" + ty + " " + rsq + ", " + ty + " " + p2 + ", " + ty + " " + r + ")\n")
+    let poly = getNextRegFn(regBox)
+    output.append("  " + poly + " = fadd " + ty + " " + rp + ", " + cOne + "\n")
+
+    let cOneI = inlineMathIntLitImpl("i64", "1", lanes)
+    let cBias = inlineMathIntLitImpl("i64", "1023", lanes)
+    let cShift = inlineMathIntLitImpl("i64", "52", lanes)
+    let ni = getNextRegFn(regBox)
+    output.append("  " + ni + " = fptosi " + ty + " " + nf + " to " + ity + "\n")
+    let n1 = getNextRegFn(regBox)
+    output.append("  " + n1 + " = ashr " + ity + " " + ni + ", " + cOneI + "\n")
+    let n2 = getNextRegFn(regBox)
+    output.append("  " + n2 + " = sub " + ity + " " + ni + ", " + n1 + "\n")
+    let e1 = getNextRegFn(regBox)
+    output.append("  " + e1 + " = add " + ity + " " + n1 + ", " + cBias + "\n")
+    let e2 = getNextRegFn(regBox)
+    output.append("  " + e2 + " = add " + ity + " " + n2 + ", " + cBias + "\n")
+    let b1 = getNextRegFn(regBox)
+    output.append("  " + b1 + " = shl " + ity + " " + e1 + ", " + cShift + "\n")
+    let b2 = getNextRegFn(regBox)
+    output.append("  " + b2 + " = shl " + ity + " " + e2 + ", " + cShift + "\n")
+    let s1 = getNextRegFn(regBox)
+    output.append("  " + s1 + " = bitcast " + ity + " " + b1 + " to " + ty + "\n")
+    let s2 = getNextRegFn(regBox)
+    output.append("  " + s2 + " = bitcast " + ity + " " + b2 + " to " + ty + "\n")
+    let scaled1 = getNextRegFn(regBox)
+    output.append("  " + scaled1 + " = fmul " + ty + " " + poly + ", " + s1 + "\n")
+    let scaled2 = getNextRegFn(regBox)
+    output.append("  " + scaled2 + " = fmul " + ty + " " + scaled1 + ", " + s2 + "\n")
+
+    let cOv = inlineMathConstLitImpl("double", "0x40862E42FEFA39EF", lanes)
+    let cUn = inlineMathConstLitImpl("double", "0xC0874910D52D3052", lanes)
+    let isOv = getNextRegFn(regBox)
+    output.append("  " + isOv + " = fcmp oge " + ty + " " + xReg + ", " + cOv + "\n")
+    let resOv = getNextRegFn(regBox)
+    output.append("  " + resOv + " = select " + bty + " " + isOv + ", " + ty + " " + cInf + ", " + ty + " " + scaled2 + "\n")
+    let isUn = getNextRegFn(regBox)
+    output.append("  " + isUn + " = fcmp ole " + ty + " " + xReg + ", " + cUn + "\n")
+    let resUn = getNextRegFn(regBox)
+    output.append("  " + resUn + " = select " + bty + " " + isUn + ", " + ty + " " + cZero + ", " + ty + " " + resOv + "\n")
+    let resFinal = getNextRegFn(regBox)
+    output.append("  " + resFinal + " = select " + bty + " " + isNan + ", " + ty + " " + xReg + ", " + ty + " " + resUn + "\n")
+    return resFinal
+}

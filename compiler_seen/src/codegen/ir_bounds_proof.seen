@@ -2,7 +2,9 @@
 /// Analysis is pure with respect to codegen: failure retains every check.
 import parser.real_parser.{StatementNode, ParserExpressionNode}
 import codegen.ir_type_mapping.{isFixedWidthScalarNameImpl}
+import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, isSimdValueTypeImpl}
 import codegen.ir_variable_gen.{findActiveVariableTypeImpl, getExprVariableNameImpl}
+import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, getModuleConstSeenTypeWithModuleStateImpl}
 import simd.ir_types.{seen_string_release_owned}
 import codegen.ir_call_runtime_plan.{isMathRuntimeCallPlanImpl}
 import typechecker.ownership_rules.{disjointCopyExpression}
@@ -18,7 +20,8 @@ class BoundsProofPlan {
 }
 fun boundsProofNumericType(typeName: String) r: Bool {
     return typeName == "Int" or typeName == "Char" or typeName == "Bool" or
-        typeName == "Float" or isFixedWidthScalarNameImpl(typeName)
+        typeName == "Float" or isFixedWidthScalarNameImpl(typeName) or
+        isSimdVectorTypeImpl(typeName) == 1
 }
 fun boundsProofNumericArray(typeName: String) r: Bool {
     if not typeName.startsWith("Array<") or not typeName.endsWith(">") { return false }
@@ -148,17 +151,26 @@ fun snapshotListHas(list: Array<String>, name: String) r: Bool {
     }
     return false
 }
+fun boundsProofResolveVarType(names: Array<String>, types: Array<String>, active: Int, name: String) r: String {
+    let localType = findActiveVariableTypeImpl(names, types, active, name)
+    if localType != "" { return localType }
+    let constIdx = findModuleConstantWithModuleStateImpl(name)
+    if constIdx >= 0 {
+        return getModuleConstSeenTypeWithModuleStateImpl(constIdx)
+    }
+    return ""
+}
 fun snapshotArrayVariable(name: String, scan: LoopSnapshotScan, names: Array<String>,
     types: Array<String>, active: Int) r: Bool {
     if name == "" or snapshotListHas(scan.shadowed, name) { return false }
-    return boundsProofNumericArray(findActiveVariableTypeImpl(names, types, active, name))
+    return boundsProofNumericArray(boundsProofResolveVarType(names, types, active, name))
 }
 fun snapshotScalarVariable(name: String, scan: LoopSnapshotScan, names: Array<String>,
     types: Array<String>, active: Int) r: Bool {
     if name == "" { return false }
     if snapshotListHas(scan.known, name) { return true }
     if snapshotListHas(scan.shadowed, name) { return false }
-    return boundsProofNumericType(findActiveVariableTypeImpl(names, types, active, name))
+    return boundsProofNumericType(boundsProofResolveVarType(names, types, active, name))
 }
 fun snapshotDeclare(scan: LoopSnapshotScan, name: String) r: Void {
     if not snapshotListHas(scan.shadowed, name) { scan.shadowed.push(name) }
@@ -197,7 +209,12 @@ fun snapshotExpression(borrow expression: ParserExpressionNode, scan: LoopSnapsh
             snapshotExpression(expression.operands[1], scan, names, types, active, depth + 1)
     }
     if kind == "Call" {
-        if not expression.callee.startsWith("__") or not isMathRuntimeCallPlanImpl(expression.callee) { return false }
+        let callee = expression.callee
+        let pureCall = isMathRuntimeCallPlanImpl(callee) or
+            isSimdValueTypeImpl(callee) == 1 or
+            callee.startsWith("simd_fma_") or callee.startsWith("simd_exp_") or
+            callee.startsWith("simd_shuffle_") or callee.startsWith("simd_extract_")
+        if not pureCall { return false }
         var argIndex = 0
         while argIndex < expression.arguments.length() {
             if not snapshotExpression(expression.arguments[argIndex], scan, names, types, active, depth + 1) { return false }
@@ -210,7 +227,9 @@ fun snapshotExpression(borrow expression: ParserExpressionNode, scan: LoopSnapsh
         if method == "length" or method == "len" {
             return snapshotArrayVariable(expression.literalValue, scan, names, types, active)
         }
-        if method == "toFloat" or method == "toInt" {
+        if method == "toFloat" or method == "toInt" or
+            method == "reduce_add" or method == "reduce_mul" or
+            method == "reduce_min" or method == "reduce_max" {
             return snapshotScalarVariable(expression.literalValue, scan, names, types, active)
         }
     }
@@ -347,7 +366,7 @@ fun rangeInvariant(borrow expression: ParserExpressionNode, scan: LoopSnapshotSc
     if variable != "" {
         if variable == induction or snapshotListHas(scan.shadowed, variable) or
             snapshotListHas(scan.assigned, variable) { return false }
-        return findActiveVariableTypeImpl(names, types, active, variable) == "Int"
+        return boundsProofResolveVarType(names, types, active, variable) == "Int"
     }
     if kind == "Unary" and expression.operands.length() == 1 and expression.operator == "-" {
         return rangeInvariant(expression.operands[0], scan, induction, names, types, active, depth + 1)
@@ -392,15 +411,26 @@ fun rangeInductionTerm(borrow expression: ParserExpressionNode, result: AffineIn
     }
     return false
 }
-fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshotScan, induction: String,
-    names: Array<String>, types: Array<String>, active: Int) r: AffineIndex {
+fun rangeCombineOffset(base: ParserExpressionNode, hasBase: Int,
+    extra: ParserExpressionNode) r: ParserExpressionNode {
+    if hasBase == 0 { return disjointCopyExpression(extra) }
+    let sum = ParserExpressionNode.new()
+    sum.kind = "Binary"
+    sum.operator = "+"
+    sum.operands.push(disjointCopyExpression(base))
+    sum.operands.push(disjointCopyExpression(extra))
+    return sum
+}
+fun rangeAffineIndexDepth(borrow expression: ParserExpressionNode, scan: LoopSnapshotScan, induction: String,
+    names: Array<String>, types: Array<String>, active: Int, depth: Int) r: AffineIndex {
     let result = AffineIndex{ok: 0, invariant: 0, offset: ParserExpressionNode.new(), hasOffset: 0,
         stride: ParserExpressionNode.new(), hasStride: 0, reverse: 0}
+    if depth > 8 { return result }
     if rangeInvariant(expression, scan, induction, names, types, active, 0) {
-        // The same element on every iteration: its check is loop-invariant and
-        // LLVM hoists it on its own. Covering it in the range test makes the
-        // test costlier than the loop for short trip counts (nbody), so a loop
-        // with such an access gets no range test.
+        // Loop-invariant index: LLVM hoists it on its own; mark invariant=1 so
+        // it does not abort hoisting of the loop's affine accesses.
+        result.ok = 1
+        result.invariant = 1
         return result
     }
     if rangeInductionTerm(expression, result, scan, induction, names, types, active) {
@@ -423,6 +453,24 @@ fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshot
             result.ok = 1
             return result
         }
+        result.hasStride = 0
+        // Nested 2D / tiled affine sums: e.g. (row * width + col) + c or base + (row * width + col)
+        if rangeInvariant(expression.operands[1], scan, induction, names, types, active, 0) {
+            let subL = rangeAffineIndexDepth(expression.operands[0], scan, induction, names, types, active, depth + 1)
+            if subL.ok == 1 and subL.invariant == 0 and subL.reverse == 0 {
+                subL.offset = rangeCombineOffset(subL.offset, subL.hasOffset, expression.operands[1])
+                subL.hasOffset = 1
+                return subL
+            }
+        }
+        if rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) {
+            let subR = rangeAffineIndexDepth(expression.operands[1], scan, induction, names, types, active, depth + 1)
+            if subR.ok == 1 and subR.invariant == 0 and subR.reverse == 0 {
+                subR.offset = rangeCombineOffset(subR.offset, subR.hasOffset, expression.operands[0])
+                subR.hasOffset = 1
+                return subR
+            }
+        }
     }
     if expression.kind == "Binary" and expression.operator == "-" and expression.operands.length() == 2 {
         if rangeInvariant(expression.operands[0], scan, induction, names, types, active, 0) and
@@ -436,6 +484,10 @@ fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshot
     }
     result.hasStride = 0
     return result
+}
+fun rangeAffineIndex(borrow expression: ParserExpressionNode, scan: LoopSnapshotScan, induction: String,
+    names: Array<String>, types: Array<String>, active: Int) r: AffineIndex {
+    return rangeAffineIndexDepth(expression, scan, induction, names, types, active, 0)
 }
 fun rangeRecordAccess(borrow access: ParserExpressionNode, plan: LoopSnapshotPlan, scan: LoopSnapshotScan,
     names: Array<String>, types: Array<String>, active: Int) r: Void {
@@ -451,6 +503,9 @@ fun rangeRecordAccess(borrow access: ParserExpressionNode, plan: LoopSnapshotPla
     let affine = rangeAffineIndex(access.operands[1], scan, plan.induction, names, types, active)
     if affine.ok != 1 {
         plan.predIncomplete = 1
+        return
+    }
+    if affine.invariant == 1 {
         return
     }
     plan.predArrays.push(receiver)
@@ -509,11 +564,23 @@ fun rangeIsIncrement(borrow statement: StatementNode, induction: String) r: Bool
     // No assignment: an empty target and an empty value never match.
     return rangeIsIncrementValue("", ParserExpressionNode.new(), induction)
 }
+fun rangeIsPositiveStepLiteral(lit: String) r: Bool {
+    if lit == "" { return false }
+    var i = 0
+    var nonZero = false
+    while i < lit.length() {
+        let ch = lit.byteAt(i)
+        if ch < 48 or ch > 57 { return false }
+        if ch > 48 { nonZero = true }
+        i = i + 1
+    }
+    return nonZero
+}
 fun rangeIsIncrementValue(target: String, borrow value: ParserExpressionNode, induction: String) r: Bool {
     if target != induction or value.kind != "Binary" or value.operator != "+" or
         value.operands.length() != 2 { return false }
     return rangeIsInduction(value.operands[0], induction) and value.operands[1].kind == "Literal" and
-        value.operands[1].literalType == "Int" and value.operands[1].literalValue == "1"
+        value.operands[1].literalType == "Int" and rangeIsPositiveStepLiteral(value.operands[1].literalValue)
 }
 fun planLoopRangePredicates(borrow statement: StatementNode, plan: LoopSnapshotPlan, scan: LoopSnapshotScan,
     names: Array<String>, types: Array<String>, active: Int) r: Void {

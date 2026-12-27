@@ -48,7 +48,7 @@ static int seen_numa_node_count(void) {
 #define SEEN_MAX_REGIONS 256
 #define SEEN_MAX_REGION_STACK 64
 #define SEEN_MAX_HANDLES 65536
-#define SEEN_DEFAULT_ALIGNMENT 16
+#define SEEN_DEFAULT_ALIGNMENT 32
 #define SEEN_GLOBAL_REGION_SIZE (64 * 1024 * 1024)  // 64MB default global region
 
 // ============================================================================
@@ -268,7 +268,15 @@ SeenRegion* __seen_region_create_named(int64_t size, int32_t strategy, const cha
         }
 #endif
     } else {
+#ifdef _WIN32
         base = seen_try_malloc(size);
+#else
+        size_t aligned_size = ((size_t)size + 31u) & ~(size_t)31u;
+        if (aligned_size == 0) aligned_size = 32;
+        if (posix_memalign(&base, 32, aligned_size) != 0) {
+            base = NULL;
+        }
+#endif
     }
 
     if (!base) {
