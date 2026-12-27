@@ -4,6 +4,7 @@ import str.string.{StringBuilder}
 import codegen.ir_optimization.{getNextRegFn, getNextBlockFn}
 import codegen.ir_codegen_type_state.{isDataTypeState, isClassTypeState, mapDataElementTypeState}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl, getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, simdVectorLlvmTypeImpl}
 
 fun emitStringForInElementImpl(output: StringBuilder, regBox: Array<Int>,
     arrReg: String, loadIdx: String, loopVarReg: String) r: Void {
@@ -81,6 +82,9 @@ fun emitForInElementFetchImpl(output: StringBuilder, regBox: Array<Int>,
     var tag: String = ", align 8, !tbaa !105"
     if isFixedWidthScalarTypeImpl(elementType) {
         slotType = getFixedWidthScalarLlvmTypeImpl(elementType)
+        tag = ""
+    } else if isSimdVectorTypeImpl(elementType) == 1 {
+        slotType = simdVectorLlvmTypeImpl(elementType)
         tag = ""
     } else if isDataTypeState(elementType) and not isClassTypeState(elementType) {
         slotType = mapDataElementTypeState(elementType)

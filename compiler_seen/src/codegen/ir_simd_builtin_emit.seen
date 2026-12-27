@@ -206,14 +206,26 @@ fun emitSimdBuiltinImpl(output: StringBuilder,
         }
     }
 
-    // SIMD shuffle
-    if funcName == "simd_shuffle" {
+    // SIMD shuffle (generic simd_shuffle or typed simd_shuffle_<vec>)
+    if funcName == "simd_shuffle" or funcName.startsWith("simd_shuffle_") {
         if argCount >= 2 {
-            let shufVecType = argTypes[0]
+            var shufVecType = argTypes[0]
+            if funcName.startsWith("simd_shuffle_") {
+                let shufSuffix = funcName.substring(13, funcName.length())
+                if isSimdVectorTypeImpl(shufSuffix) != 1 {
+                    abort("Error: [E_SIMD_TYPE] unknown SIMD shuffle vector type: " + shufSuffix)
+                }
+                if shufVecType == "" or shufVecType == "Unknown" {
+                    shufVecType = shufSuffix
+                } else if shufVecType != shufSuffix {
+                    abort("Error: [E_SIMD_LANE] shuffle vector type does not match intrinsic suffix")
+                }
+            }
             let shufVecLT = mapSimdBuiltinTypeImpl(shufVecType)
             let shufLanes = simdLaneCountImpl(shufVecType)
             if argCount != 2 or constIndexCount != shufLanes or
-                isSimdVectorTypeImpl(shufVecType) != 1 or argTypes[1] != shufVecType {
+                isSimdVectorTypeImpl(shufVecType) != 1 or
+                (argTypes[1] != "" and argTypes[1] != "Unknown" and argTypes[1] != shufVecType) {
                 abort("Error: [E_SIMD_ARITY] shuffle requires matching vectors and exact lane indices")
             }
             var checkedIndex = 0
@@ -234,6 +246,19 @@ fun emitSimdBuiltinImpl(output: StringBuilder,
             let shufResReg = getNextRegFn(codegenRegBox())
             output.append("  " + shufResReg + " = shufflevector " + shufVecLT + " " + args[0] + ", " + shufVecLT + " " + args[1] + ", <" + shufLanes.toString() + " x i32> " + shufMask + "\n")
             return shufResReg
+        }
+    }
+
+    // SIMD lane extract: simd_extract_<vec>(v, lane)
+    if funcName.startsWith("simd_extract_") {
+        let extType = funcName.substring(13, funcName.length())
+        if isSimdVectorTypeImpl(extType) == 1 and argCount == 2 {
+            let extVecLT = mapSimdBuiltinTypeImpl(extType)
+            let extIdxReg = getNextRegFn(codegenRegBox())
+            output.append("  " + extIdxReg + " = trunc i64 " + args[1] + " to i32\n")
+            let extResReg = getNextRegFn(codegenRegBox())
+            output.append("  " + extResReg + " = extractelement " + extVecLT + " " + args[0] + ", i32 " + extIdxReg + "\n")
+            return extResReg
         }
     }
 

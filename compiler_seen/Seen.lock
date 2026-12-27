@@ -1,7 +1,7 @@
 version = 2
-manifest_sha256 = "6a0894337d95b6e1f9c57e35ed2e56e19444b425c1c36cf29af72bd31126e99c"
+manifest_sha256 = "78b6512c86691935bec01ed4b9506c03c80f6869e97709ce6a73182cd5787d81"
 
 [root]
 name = "seen_compiler"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = []

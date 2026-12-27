@@ -968,6 +968,10 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_result_scalar_payload_contract.sh"
 fi
 if acceptance_group_enabled io-simd; then
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_simd_shuffle_extract_array.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_translate_interpolation_cast.sh"
 if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_a.sh"

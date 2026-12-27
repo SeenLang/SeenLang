@@ -26,6 +26,7 @@ import codegen.ir_value_coercion.{emitPoolFreeValueSlotCoreImpl, reifyErasedWord
 import codegen.ir_option_aggregate.{emitOptionAggregateDropImpl}
 import codegen.ir_type_mapping.{isClassTypeImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, simdVectorLlvmTypeImpl}
 import codegen.ir_variable_gen.{emitLocalVariableLoadImpl, findActiveVariableIndexImpl}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.type_registry_core.{findStructReg}
@@ -297,8 +298,13 @@ fun emitArrayPushMutationImpl(output: StringBuilder,
                 stackMarkerReg + ")\n")
             return resultReg
         }
-        if isFixedWidthScalarTypeImpl(pushElemType) {
-            let llvmElemType = getFixedWidthScalarLlvmTypeImpl(pushElemType)
+        if isFixedWidthScalarTypeImpl(pushElemType) or isSimdVectorTypeImpl(pushElemType) == 1 {
+            var llvmElemType: String = ""
+            if isSimdVectorTypeImpl(pushElemType) == 1 {
+                llvmElemType = simdVectorLlvmTypeImpl(pushElemType)
+            } else {
+                llvmElemType = getFixedWidthScalarLlvmTypeImpl(pushElemType)
+            }
             let stackMarkerReg = getNextRegFn(codegenRegBox())
             output.append("  " + stackMarkerReg +
                 " = call ptr @llvm.stacksave()\n")
@@ -366,7 +372,8 @@ fun emitArrayPopMutationImpl(output: StringBuilder,
     if arrayPtrReg == "" {
         return ""
     }
-    if isDataTypeState(elemType) or isFixedWidthScalarTypeImpl(elemType) {
+    if isDataTypeState(elemType) or isFixedWidthScalarTypeImpl(elemType) or
+        isSimdVectorTypeImpl(elemType) == 1 {
         return emitArrayTypedPopImpl(output, arrayPtrReg,
             mapTypeState(elemType))
     }

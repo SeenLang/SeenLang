@@ -20,6 +20,7 @@ import codegen.ir_array_scalar_emit.{emitArrayBooleanPushImpl, arrayScalarStorag
 import codegen.ir_string_collect.{typeIsSpelledImpl, extractArrayLiteralElementTypeImpl}
 import codegen.ir_type_mapping.{isProgramCollectionClassImpl, isFixedWidthScalarTypeImpl,
     getFixedWidthScalarSizeImpl, getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, simdVectorByteSizeImpl, simdVectorLlvmTypeImpl}
 
 fun emitArrayLiteralAllocationState(output: StringBuilder,
     elementType: String) r: String {
@@ -32,11 +33,14 @@ fun emitArrayLiteralAllocationState(output: StringBuilder,
     if elementType == "String" {
         output.append("  " + arrReg + " = call ptr @seen_arr_new_str_ptr()\n")
     } else if isDataTypeState(elementType) or
-        isFixedWidthScalarTypeImpl(scalarType) {
+        isFixedWidthScalarTypeImpl(scalarType) or
+        isSimdVectorTypeImpl(elementType) == 1 {
         let elementSize = getDataTypeSizeState(elementType)
         var resolvedElementSize = elementSize
         if isFixedWidthScalarTypeImpl(scalarType) {
             resolvedElementSize = getFixedWidthScalarSizeImpl(scalarType)
+        } else if isSimdVectorTypeImpl(elementType) == 1 {
+            resolvedElementSize = simdVectorByteSizeImpl(elementType)
         }
         output.append("  " + arrReg +
             " = call ptr @seen_arr_new_with_size_ptr(i64 " +
@@ -70,8 +74,13 @@ fun emitArrayLiteralElementPushState(output: StringBuilder, arrReg: String,
         return
     }
     let scalarType = arrayScalarStorageTypeImpl(argType)
-    if isFixedWidthScalarTypeImpl(scalarType) {
-        let llvmElemType = getFixedWidthScalarLlvmTypeImpl(scalarType)
+    if isFixedWidthScalarTypeImpl(scalarType) or isSimdVectorTypeImpl(argType) == 1 {
+        var llvmElemType: String = ""
+        if isSimdVectorTypeImpl(argType) == 1 {
+            llvmElemType = simdVectorLlvmTypeImpl(argType)
+        } else {
+            llvmElemType = getFixedWidthScalarLlvmTypeImpl(scalarType)
+        }
         let stack = getNextRegFn(getFeatureRegBoxImpl())
         output.append("  " + stack + " = call ptr @llvm.stacksave()\n")
         let tmpScalarReg = getNextRegFn(getFeatureRegBoxImpl())

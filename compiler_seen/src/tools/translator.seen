@@ -389,6 +389,17 @@ fun translateSource(source: String, fromLang: String, toLang: String) r: String 
     loadAllStdlib(targetRoot, toLang, tgtStdNames, tgtStdPaths)
 
     let declaredNames = collectSourceDeclaredNames(source, srcKwTexts, srcKwTypes)
+    return translateSegment(source, srcKwTexts, srcKwTypes, tgtKwTexts, tgtKwTypes,
+        srcStdNames, srcStdPaths, tgtStdNames, tgtStdPaths, declaredNames, 0)
+}
+
+fun translateSegment(source: String,
+    srcKwTexts: Array<String>, srcKwTypes: Array<String>,
+    tgtKwTexts: Array<String>, tgtKwTypes: Array<String>,
+    srcStdNames: Array<String>, srcStdPaths: Array<String>,
+    tgtStdNames: Array<String>, tgtStdPaths: Array<String>,
+    declaredNames: Array<String>, depth: Int) r: String {
+
     let len = source.length()
     let result = StringBuilder.new()
     var pos = 0
@@ -396,22 +407,95 @@ fun translateSource(source: String, fromLang: String, toLang: String) r: String 
     while pos < len {
         let b = source.byteAt(pos)
 
-        // String literal: copy verbatim including escape sequences
+        // String literal: copy literal text verbatim, but translate expressions
+        // inside `{ ... }` string interpolations using the same keyword/stdlib
+        // rules as normal code.
         if b == 34 {
+            result.append("\"")
             var end = pos + 1
             while end < len {
                 let sc = source.byteAt(end)
                 if sc == 92 {
-                    // Backslash escape — skip next byte
-                    end = end + 2
+                    if end + 1 < len {
+                        result.append(source.substring(end, end + 2))
+                        end = end + 2
+                    } else {
+                        result.append("\\")
+                        end = end + 1
+                    }
                 } else if sc == 34 {
+                    result.append("\"")
                     end = end + 1
                     break
+                } else if sc == 123 and depth < 16 {
+                    if end + 1 < len and source.byteAt(end + 1) == 123 {
+                        result.append("{{")
+                        end = end + 2
+                    } else {
+                        var exprScan = end + 1
+                        var braceDepth = 1
+                        var matchedEnd = -1
+                        while exprScan < len {
+                            let eb = source.byteAt(exprScan)
+                            if eb == 34 {
+                                exprScan = exprScan + 1
+                                while exprScan < len {
+                                    let q = source.byteAt(exprScan)
+                                    if q == 92 {
+                                        exprScan = exprScan + 2
+                                    } else if q == 34 {
+                                        exprScan = exprScan + 1
+                                        break
+                                    } else {
+                                        exprScan = exprScan + 1
+                                    }
+                                }
+                            } else if eb == 39 {
+                                exprScan = exprScan + 1
+                                while exprScan < len {
+                                    let q = source.byteAt(exprScan)
+                                    if q == 92 {
+                                        exprScan = exprScan + 2
+                                    } else if q == 39 {
+                                        exprScan = exprScan + 1
+                                        break
+                                    } else {
+                                        exprScan = exprScan + 1
+                                    }
+                                }
+                            } else if eb == 123 {
+                                braceDepth = braceDepth + 1
+                                exprScan = exprScan + 1
+                            } else if eb == 125 {
+                                braceDepth = braceDepth - 1
+                                if braceDepth == 0 {
+                                    matchedEnd = exprScan
+                                    break
+                                }
+                                exprScan = exprScan + 1
+                            } else {
+                                exprScan = exprScan + 1
+                            }
+                        }
+                        if matchedEnd >= 0 {
+                            result.append("{")
+                            let innerExpr = source.substring(end + 1, matchedEnd)
+                            result.append(translateSegment(innerExpr,
+                                srcKwTexts, srcKwTypes, tgtKwTexts, tgtKwTypes,
+                                srcStdNames, srcStdPaths, tgtStdNames, tgtStdPaths,
+                                declaredNames, depth + 1))
+                            result.append("}")
+                            end = matchedEnd + 1
+                        } else {
+                            result.append("{")
+                            end = end + 1
+                        }
+                    }
                 } else {
+                    result.append(source.substring(end, end + 1))
                     end = end + 1
                 }
             }
-            result.append(source.substring(pos, end))
             pos = end
         } else if b == 39 {
             // Char literal: copy verbatim

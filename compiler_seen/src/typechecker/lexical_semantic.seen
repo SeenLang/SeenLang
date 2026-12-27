@@ -5290,7 +5290,7 @@ fun semanticCheckExpression(result: LexicalSemanticResult, registry: SemanticDec
                 laneIndex = laneIndex + 1
             }
         }
-        if expression.callee == "simd_shuffle" {
+        if expression.callee == "simd_shuffle" or expression.callee.startsWith("simd_shuffle_") {
             if expression.arguments.length() < 3 {
                 result.addError("E_SIMD_ARITY", "shuffle requires two vectors and literal lane indices", file, line, column)
             } else {

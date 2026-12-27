@@ -11,7 +11,7 @@ Each impl function returns a Seen type string, or "" for fallthrough
 inferBinaryTypeImpl — infer result type from binary operator and operand types
 Returns "" if neither operand type constrains the result (fallthrough to "Int")
 ///
-import simd.ir_types.{simdX86DotType, simdArmBlockType}
+import simd.ir_types.{simdX86DotType, simdArmBlockType, simdBuiltinLanes, simdBuiltinLane}
 var g_methodBoolSuffixCacheCallees: Array<String> = Array<String>()
 var g_methodBoolSuffixCacheLens: Array<Int> = Array<Int>()
 var g_methodBoolSuffixCacheTypes: Array<String> = Array<String>()
@@ -551,7 +551,27 @@ fun inferCallExprTypeImpl(callee: String) r: String {
     if armType != "" { return armType }
     let dot = simdX86DotType(callee)
     if dot != "" { return dot }
-    // SIMD gather return types
+    // SIMD shuffle, extract, load, and gather return types
+    if callee.startsWith("simd_shuffle_") {
+        let shufT = callee.substring(13, callee.length())
+        if simdBuiltinLanes(shufT) > 0 { return shufT }
+    }
+    if callee.startsWith("simd_extract_") {
+        let extT = callee.substring(13, callee.length())
+        let lane = simdBuiltinLane(extT)
+        if lane != "" {
+            if lane == "Float64" { return "Float" }
+            if lane == "Int64" { return "Int" }
+            return lane
+        }
+    }
+    if callee.startsWith("simd_load_") {
+        var loadT = callee.substring(10, callee.length())
+        if loadT.endsWith("_unaligned") {
+            loadT = loadT.substring(0, loadT.length() - 10)
+        }
+        if simdBuiltinLanes(loadT) > 0 { return loadT }
+    }
     if callee == "simd_gather_f32x4" { return "f32x4" }
     if callee == "simd_gather_f64x2" { return "f64x2" }
     if callee == "simd_gather_i32x4" { return "i32x4" }

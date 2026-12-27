@@ -11,6 +11,8 @@ import codegen.type_registry_core.{isDataTypeReg, getDataTypeSizeReg}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl,
     getFixedWidthScalarSizeImpl, getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl,
+    simdVectorByteSizeImpl, simdVectorLlvmTypeImpl}
 import str.string.{StringBuilder}
 import codegen.ir_codegen_state.{codegenRegBox}
 
@@ -41,6 +43,9 @@ fun resolveArrayConstructorElementSizeImpl(funcName: String,
     }
     if isFixedWidthScalarTypeImpl(elementType) {
         elemSize = getFixedWidthScalarSizeImpl(elementType)
+    }
+    if isSimdVectorTypeImpl(elementType) == 1 {
+        elemSize = simdVectorByteSizeImpl(elementType)
     }
     if isDataTypeReg(elementType) {
         elemSize = getDataTypeSizeReg(elementType, structNames, structSizes)
@@ -333,6 +338,10 @@ fun emitArrayWithLengthImpl(output: StringBuilder, fullClassName: String, countR
         return emitFixedWidthArrayWithLengthImpl(output, countReg,
             getFixedWidthScalarSizeImpl(elementType))
     }
+    if isSimdVectorTypeImpl(elementType) == 1 {
+        return emitFixedWidthArrayWithLengthImpl(output, countReg,
+            simdVectorByteSizeImpl(elementType))
+    }
     let arrReg = getNextRegFn(codegenRegBox())
     if fullClassName.contains("<Float") {
         output.append("  " + arrReg + " = call noalias ptr @seen_arr_new_filled_double(i64 " + countReg + ", double 0.0)\n")
@@ -406,6 +415,10 @@ fun emitArrayBulkInitImpl(output: StringBuilder, regBox: Array<Int>, blockLabelB
     if isFixedWidthScalarTypeImpl(elementType) {
         bulkElemSz = getFixedWidthScalarSizeImpl(elementType)
         bulkElemLlvm = getFixedWidthScalarLlvmTypeImpl(elementType)
+    }
+    if isSimdVectorTypeImpl(elementType) == 1 {
+        bulkElemSz = simdVectorByteSizeImpl(elementType)
+        bulkElemLlvm = simdVectorLlvmTypeImpl(elementType)
     }
     let bulkCapacity = emitArrayCapacityImpl(output, regBox, countReg, bulkElemSz)
     let arrReg = getNextRegFn(regBox)

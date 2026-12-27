@@ -4,11 +4,23 @@ Extracted from ir_type_mapping.seen
 ///
 
 import simd.ir_types.{simdBuiltinLanes, simdBuiltinLane,
-    simdLaneLlvmType, simdMaskLanes}
+    simdBuiltinWidthBits, simdLaneLlvmType, simdMaskLanes, simdVectorTypeText}
 
 fun isSimdVectorTypeImpl(t: String) r: Int {
     if simdBuiltinLanes(t) > 0 { return 1 }
     return 0
+}
+
+fun simdVectorByteSizeImpl(t: String) r: Int {
+    let bits = simdBuiltinWidthBits(t)
+    if bits > 0 { return bits / 8 }
+    return 0
+}
+
+fun simdVectorLlvmTypeImpl(t: String) r: String {
+    let lanes = simdBuiltinLanes(t)
+    if lanes <= 0 { return "" }
+    return simdVectorTypeText(lanes, simdLaneLlvmType(simdBuiltinLane(t)))
 }
 
 fun isSimdValueTypeImpl(t: String) r: Int {

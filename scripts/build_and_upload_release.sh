@@ -596,6 +596,12 @@ if [[ "$VERSION" == *alpha* || "$VERSION" == *beta* || "$VERSION" == *rc* ]]; th
     PRERELEASE_FLAG="--prerelease"
 fi
 
+if [[ -f "$DIST_DIR/seen-${VERSION}-linux-x64-v3.tar.gz" ]]; then
+    LINUX_V3_NOTE="\`linux-x64\` is the portable x86-64 baseline. Use \`seen-${VERSION}-linux-x64-v3.tar.gz\` only on x86-64-v3/AVX2-class machines."
+else
+    LINUX_V3_NOTE="\`linux-x64\` is the portable x86-64 baseline. On x86-64-v3/AVX2-class machines, use the portable \`linux-x64\` build with \`--target-cpu=x86-64-v3\` (or \`--target-cpu=native\`)."
+fi
+
 NOTES="## Seen Language $VERSION
 
 ### Highlights
@@ -613,7 +619,7 @@ cd seen-${VERSION}-linux-x64
 pkexec ./install.sh
 \`\`\`
 
-\`linux-x64\` is the portable x86-64 baseline. Use \`seen-${VERSION}-linux-x64-v3.tar.gz\` only on x86-64-v3/AVX2-class machines.
+$LINUX_V3_NOTE
 
 The macOS arm64 archive and Windows x64 ZIP/installer are required assets.
 The Homebrew formula is omitted until a macOS x64 archive is certified.

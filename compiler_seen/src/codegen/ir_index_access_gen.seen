@@ -9,6 +9,7 @@ import codegen.source_coverage_state.{emitBoundsSiteArrayGuard, boundsSiteChecks
 import codegen.ir_method_receiver_predicates.{isArrayReceiverTypeImpl}
 import codegen.ir_type_mapping.{isFixedWidthScalarTypeImpl,
     getFixedWidthScalarLlvmTypeImpl}
+import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, simdVectorLlvmTypeImpl}
 
 fun emitPointerIndexAddressImpl(output: StringBuilder, regBox: Array<Int>,
     baseReg: String, indexReg: String, elementLlvmType: String) r: String {
@@ -144,6 +145,7 @@ fun arrayInlineElementLlvmTypeImpl(arrayType: String) r: String {
     let element = arrayType.substring(6, arrayType.length() - 1)
     if element == "Int" { return "i64" }
     if element == "Float" { return "double" }
+    if isSimdVectorTypeImpl(element) == 1 { return simdVectorLlvmTypeImpl(element) }
     if not boundsSiteChecksEnabled() { return "" }
     if element == "Char" or element == "Bool" { return "i64" }
     if isFixedWidthScalarTypeImpl(element) { return getFixedWidthScalarLlvmTypeImpl(element) }
@@ -159,6 +161,7 @@ fun arrayInlineElementAlignImpl(elementLlvm: String) r: String {
     if elementLlvm == "i8" { return "1" }
     if elementLlvm == "i16" { return "2" }
     if elementLlvm == "i32" or elementLlvm == "float" { return "4" }
+    if elementLlvm.startsWith("<") { return "16" }
     return "8"
 }
 
@@ -252,6 +255,8 @@ fun emitFallbackIndexElementAccessImpl(output: StringBuilder,
         var payloadType = "i64"
         if isFixedWidthScalarTypeImpl(elementType) {
             payloadType = getFixedWidthScalarLlvmTypeImpl(elementType)
+        } else if isSimdVectorTypeImpl(elementType) == 1 {
+            payloadType = simdVectorLlvmTypeImpl(elementType)
         } else if mapTypeState(elementType) == "ptr" {
             payloadType = "ptr"
         }

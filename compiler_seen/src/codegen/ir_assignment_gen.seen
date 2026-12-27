@@ -13,6 +13,7 @@ import codegen.ir_module_function_identity.{moduleSharedClassCanonicalRowImpl}
 import codegen.ir_type_info.{findStructIdx}
 import codegen.ir_seen_field_type_lookup.{getSeenFieldTypeOrSlotDefaultImpl}
 import codegen.ir_type_mapping.{isClassHandleLikeTypeImpl, isClassTypeImpl, isDataTypeImpl, mapTypeImpl, isFixedWidthScalarTypeImpl, getFixedWidthScalarLlvmTypeImpl, isTopLevelNullableTypeImpl}
+import codegen.ir_simd_type_helpers.{isSimdVectorTypeImpl, simdVectorByteSizeImpl, simdVectorLlvmTypeImpl}
 import codegen.source_coverage_state.{boundsSiteChecksEnabled}
 import codegen.ir_codegen_feature_state.{findFeatureBitfieldWidthImpl}
 import codegen.ir_codegen_type_state.{isDataTypeState, isClassTypeState}
@@ -382,8 +383,9 @@ fun emitPrimitiveIndexAssignmentStoreImpl(output: StringBuilder,
         output.append("  store i64 " + storedValueReg + ", ptr " + elemPtrReg + ", align 8, !tbaa !105\n")
         return 1
     }
-    if boundsSiteChecksEnabled() and (elementType == "Bool" or isFixedWidthScalarTypeImpl(elementType) or
-        isDeclaredClassElementImpl(elementType, structNames)) {
+    if isSimdVectorTypeImpl(elementType) == 1 or
+        (boundsSiteChecksEnabled() and (elementType == "Bool" or isFixedWidthScalarTypeImpl(elementType) or
+        isDeclaredClassElementImpl(elementType, structNames))) {
         // Checked builds guard every store first, so the element is written inline.
         let dataPtrPtrReg = getNextRegFn(codegenRegBox())
         output.append("  " + dataPtrPtrReg + " = getelementptr inbounds %SeenArray, ptr " + arrayReg + ", i32 0, i32 3\n")
@@ -449,6 +451,16 @@ fun emitPrimitiveIndexStoreAtDataImpl(output: StringBuilder,
         output.append("  " + elemPtrReg + " = getelementptr inbounds nuw double, ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
         let storedDoubleValue = normalizeDoubleLiteralForLlvmImpl(storedValueReg)
         output.append("  store double " + storedDoubleValue + ", ptr " + elemPtrReg + ", align 8, !tbaa !106" + nestAccessTag(dataPtrReg) + "\n")
+        return 1
+    }
+    if isSimdVectorTypeImpl(elementType) == 1 {
+        let simdLlvm = simdVectorLlvmTypeImpl(elementType)
+        var simdAlign = simdVectorByteSizeImpl(elementType)
+        if simdAlign > 32 { simdAlign = 32 }
+        if simdAlign < 8 { simdAlign = 8 }
+        let elemPtrReg = getNextRegFn(codegenRegBox())
+        output.append("  " + elemPtrReg + " = getelementptr inbounds nuw " + simdLlvm + ", ptr " + dataPtrReg + ", i64 " + indexReg + "\n")
+        output.append("  store " + simdLlvm + " " + valueReg + ", ptr " + elemPtrReg + ", align " + simdAlign.toString() + "\n")
         return 1
     }
     if not boundsSiteChecksEnabled() { return 0 }
