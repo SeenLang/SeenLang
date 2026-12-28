@@ -222,8 +222,11 @@ fi
 
 expect_failure_contains "build unsupported" "not supported by the shipped compiler" seen_command build
 expect_failure_contains "init unsupported" "not supported by the shipped compiler" seen_command init demo
-expect_failure_contains "fmt unsupported" "not supported by the shipped compiler" seen_command fmt file.seen
-expect_failure_contains "format unsupported" "not supported by the shipped compiler" seen_command format file.seen
+# `seen fmt` / `seen format` ship since 0.26.0. The probe file does not exist in
+# this disposable tree, so both must report their own unreadable-input
+# diagnostic instead of the legacy "not supported" message.
+expect_failure_contains "fmt unreadable input" "fmt.002.unreadable" seen_command fmt file.seen
+expect_failure_contains "format unreadable input" "fmt.002.unreadable" seen_command format file.seen
 expect_failure_contains "clean unsupported" "not supported by the shipped compiler" seen_command clean
 expect_failure_contains "test missing project" "test command is missing a required operand" seen_command test
 expect_failure_contains "c backend unsupported" "Supported backend: llvm" seen_command compile file.seen out --backend=c
