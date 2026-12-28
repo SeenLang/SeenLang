@@ -402,9 +402,13 @@ fun emitAssociativeIntFoldResultImpl(output: StringBuilder,
 fun shouldUseFmaForOperandTypesImpl(leftType: String, rightType: String)
     r: Bool {
 
-    // Strict-IEEE FMA contraction via llvm.fmuladd (single rounding, no reassoc/arcp).
-    // On targets with hardware FMA (x86-64-v3+, arm64) lowers to vfmadd/fmadd;
-    // on targets without FMA lowers to fmul + fadd.
+    // Scalar contraction is a relaxation, so it follows the fast-math opt-in:
+    // default builds are strict IEEE 754 (FEL-3121) and `a * b + c` keeps two
+    // roundings. Only `@fast_math` functions and `--fast-math` programs may
+    // fuse scalars into llvm.fmuladd (single rounding, no reassoc/arcp).
+    // Vector contraction (f32xN/f64xN) is emitted by the SIMD path in
+    // ir_binary_driver and is unaffected by this gate.
+    if not fpFastEnabledImpl() { return false }
     if leftType == "Float32" and rightType == "Float32" { return true }
     return leftType == "Float" or rightType == "Float"
 }

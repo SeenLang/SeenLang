@@ -72,9 +72,13 @@ rg -q "noalias readonly" "$IR_FILE" || { echo "FAIL: missing noalias readonly on
 rg -q "llvm\.experimental\.noalias\.scope\.decl" "$IR_FILE" || { echo "FAIL: missing noalias.scope.decl on 2D matvec"; exit 1; }
 rg -q "!tbaa !106" "$IR_FILE" || { echo "FAIL: missing float TBAA metadata (!tbaa !106)"; exit 1; }
 
-# Item 4: strict-IEEE llvm.fmuladd for f32 and v8f32 (and NO fast-math flags)
-rg -q "@llvm\.fmuladd\.f32" "$IR_FILE" || { echo "FAIL: missing @llvm.fmuladd.f32"; exit 1; }
+# Item 4: vector contraction (f32x8) with NO fast-math flags; scalar
+# contraction is never applied in a default strict-IEEE build (FEL-3121).
 rg -q "@llvm\.fmuladd\.v8f32" "$IR_FILE" || { echo "FAIL: missing @llvm.fmuladd.v8f32"; exit 1; }
+if rg -q "call (float|double) @llvm\.fmuladd\.(f32|f64)" "$IR_FILE"; then
+    echo "FAIL: unexpected scalar multiply-add contraction in strict IEEE IR"
+    exit 1
+fi
 if rg -q "fmul fast|fadd fast|reassoc|arcp" "$IR_FILE"; then
     echo "FAIL: unexpected fast-math / reassoc / arcp flag in strict IEEE IR"
     exit 1
