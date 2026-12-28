@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Existing exhaustive matching, ADT/Result/Option, comptime, derive, scoped async, deterministic cache, cross-target (including `wasm32`), sanitizer, and PGO contracts are documented and verified as 0.26.0 boundaries.
 - The version is 0.26.0 across compiler, package client, manifests, lock files, installers, and release tooling.
 
+### Fixed
+- Default builds are strict IEEE 754 again: scalar `a * b + c` is no longer contracted into `llvm.fmuladd` unless the function (`@fast_math`) or the program (`--fast-math`) opts in. Vector contraction (`f32xN`/`f64xN`) is unchanged, so the SIMD decoder keeps its vector FMA. This restores the FEL-3121 contract that regressed with 0.25.0's FMA contraction on FMA-capable targets; `seen_float_strict_contract.sh` failed identically on the released 0.25.0 compiler.
+
 ## [0.25.1] - 2026-12-28
 
 ### Added
