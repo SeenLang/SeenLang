@@ -1,0 +1,20 @@
+// EXPECT: E_LINEAR_LEAK
+// EXPECT-TEXT: 'ticket' is a @linear resource
+// EXPECT-TEXT: this break
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun main() r: Int {
+    var i = 0
+    while i < 3 {
+        let ticket = Ticket{id: i}
+        if i == 1 {
+            break
+        }
+        ticket.free()
+        i = i + 1
+    }
+    return i
+}

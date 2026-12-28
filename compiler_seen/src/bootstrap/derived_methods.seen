@@ -29,7 +29,7 @@ class DerivedClass {
 }
 
 fun derivedTraitNames() r: String {
-    return "|Clone|Hash|Eq|Equatable|Debug|Json|Serialize|Deserialize|Reflect|"
+    return "|Clone|Hash|Eq|Equatable|Debug|Json|Serialize|Deserialize|Reflect|Cli|"
 }
 
 // The source of a class with the methods of the named traits, in one line at
@@ -63,6 +63,7 @@ fun derivedMethodsSource(c: DerivedClass, traits: Array<String>) r: String {
         t = t + 1
     }
     if derivesTrait(traits, "Reflect") { derivedReflect(c, out) }
+    if derivesTrait(traits, "Cli") { derivedCli(c, out) }
     out.append("~\n")
     return out.toString().replace("^", "{").replace("~", "}")
 }
@@ -618,4 +619,122 @@ fun derivedReflect(c: DerivedClass, out: StringBuilder) r: Void {
         "in field \" + index.toString()); return 0 ~\n")
     out.append("fun setFieldValue(index: Int, value: Int) r: Void ^ " + writes.toString() + start +
         "to set in field \" + index.toString()) ~\n")
+}
+
+// ---- Cli (@derive(Cli)) ----
+// Compile-time CLI option parser synthesis with zero runtime reflection.
+
+fun derivedCliFlagName(fieldName: String) r: String {
+    let out = StringBuilder.new()
+    out.append("--")
+    var i = 0
+    while i < fieldName.length() {
+        let b = fieldName.byteAt(i)
+        if b == 95 {
+            out.append("-")
+        } else if b >= 65 and b <= 90 {
+            if i > 0 { out.append("-") }
+            out.append("abcdefghijklmnopqrstuvwxyz".substring(b - 65, b - 64))
+        } else {
+            out.append(fieldName.substring(i, i + 1))
+        }
+        i = i + 1
+    }
+    return out.toString()
+}
+
+fun derivedCli(c: DerivedClass, out: StringBuilder) r: Void {
+    let className = derivedPlainName(c.name)
+    let help = StringBuilder.new()
+    help.append("Usage: " + className)
+    let boolFlags = StringBuilder.new()
+    boolFlags.append("|")
+    let valueFlags = StringBuilder.new()
+    valueFlags.append("|")
+    let body = StringBuilder.new()
+    let fields = StringBuilder.new()
+
+    var i = 0
+    while i < c.fieldNames.length() {
+        let name = c.fieldNames[i]
+        let rawType = derivedType(c, c.fieldTypes[i])
+        let optional = rawType.endsWith("?")
+        let innerType = if optional { rawType.substring(0, rawType.length() - 1) } else { rawType }
+        let kind = derivedKind(c, innerType)
+        let flag = derivedCliFlagName(name)
+        if kind != "bool" and kind != "text" and kind != "int" and kind != "float" {
+            derivedProblem(c, i, "Cli")
+            i = i + 1
+            continue
+        }
+        if i > 0 { fields.append(", ") }
+        if kind == "bool" and not optional {
+            boolFlags.append(flag + "|")
+            help.append(" [" + flag + "]")
+            let varName = "cli_" + name
+            body.append("let " + varName + " = derivedCliHasFlag(argv, \"" + flag + "\"); ")
+            fields.append(name + ": " + varName)
+        } else {
+            valueFlags.append(flag + "|")
+            if optional {
+                help.append(" [" + flag + " <" + innerType + ">]")
+            } else {
+                help.append(" " + flag + " <" + innerType + ">")
+            }
+            let varName = "cli_" + name
+            let rawVar = "raw_" + name
+            body.append("let " + rawVar + " = derivedCliOptionValue(argv, \"" + flag + "\", found); ")
+            body.append("if found[0] < 0 ^ return Err<" + c.name + ", String>(\"missing value for " + flag + "\") ~; ")
+            if optional {
+                body.append("var " + varName + ": " + c.fieldTypes[i] + " = null; ")
+                body.append("if found[0] == 1 ^ ")
+                if kind == "text" {
+                    body.append(varName + " = " + rawVar)
+                } else if kind == "int" {
+                    body.append("let parsed = derivedCliParseInt(" + rawVar + ", ok); ")
+                    body.append("if ok[0] == 0 ^ return Err<" + c.name + ", String>(\"invalid integer for " + flag + ": \" + " + rawVar + ") ~; ")
+                    if innerType == "Int" { body.append(varName + " = parsed") }
+                    else { body.append(varName + " = parsed as " + innerType) }
+                } else if kind == "float" {
+                    body.append("let parsed = derivedCliParseFloat(" + rawVar + ", ok); ")
+                    body.append("if ok[0] == 0 ^ return Err<" + c.name + ", String>(\"invalid float for " + flag + ": \" + " + rawVar + ") ~; ")
+                    if innerType == "Float" { body.append(varName + " = parsed") }
+                    else { body.append(varName + " = parsed as " + innerType) }
+                } else if kind == "bool" {
+                    body.append("if " + rawVar + " == \"true\" ^ " + varName + " = true ~ else if " + rawVar + " == \"false\" ^ " + varName + " = false ~ else ^ return Err<" + c.name + ", String>(\"invalid bool for " + flag + ": \" + " + rawVar + ") ~")
+                }
+                body.append(" ~; ")
+            } else {
+                body.append("if found[0] == 0 ^ return Err<" + c.name + ", String>(\"missing required option " + flag + "\") ~; ")
+                if kind == "text" {
+                    body.append("let " + varName + " = " + rawVar + "; ")
+                } else if kind == "int" {
+                    body.append("let parsed_" + name + " = derivedCliParseInt(" + rawVar + ", ok); ")
+                    body.append("if ok[0] == 0 ^ return Err<" + c.name + ", String>(\"invalid integer for " + flag + ": \" + " + rawVar + ") ~; ")
+                    if innerType == "Int" { body.append("let " + varName + " = parsed_" + name + "; ") }
+                    else { body.append("let " + varName + " = parsed_" + name + " as " + innerType + "; ") }
+                } else if kind == "float" {
+                    body.append("let parsed_" + name + " = derivedCliParseFloat(" + rawVar + ", ok); ")
+                    body.append("if ok[0] == 0 ^ return Err<" + c.name + ", String>(\"invalid float for " + flag + ": \" + " + rawVar + ") ~; ")
+                    if innerType == "Float" { body.append("let " + varName + " = parsed_" + name + "; ") }
+                    else { body.append("let " + varName + " = parsed_" + name + " as " + innerType + "; ") }
+                }
+            }
+            fields.append(name + ": " + varName)
+        }
+        i = i + 1
+    }
+
+    if not c.ownMethods.contains("cliHelp") {
+        out.append("static fun cliHelp() r: String ^ return \"" + help.toString() + "\" ~\n")
+    }
+    if not c.ownMethods.contains("fromArgs") {
+        out.append("static fun fromArgs(argv: Array<String>) r: Result<" + c.name + ", String> ^ ")
+        out.append("if derivedCliIsHelp(argv) ^ return Err<" + c.name + ", String>(" + className + ".cliHelp()) ~; ")
+        out.append("let bad = derivedCliFindUnknown(argv, \"" + boolFlags.toString() + "\", \"" + valueFlags.toString() + "\"); ")
+        out.append("if bad != \"\" ^ return Err<" + c.name + ", String>(\"unknown or incomplete option: \" + bad) ~; ")
+        out.append("let found = [0]; let ok = [0]; ")
+        out.append(body.toString())
+        out.append("return Ok<" + c.name + ", String>(" + className + "^ " + fields.toString() + " ~) ~\n")
+    }
 }

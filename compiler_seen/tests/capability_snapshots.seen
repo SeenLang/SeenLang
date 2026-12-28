@@ -1,46 +1,195 @@
-import parser.real_parser.{ProgramNode, FunctionNode, AnnotationNode, ItemNode}
-import typechecker.capability.{CapabilityChecker}
+import parser.real_parser.{ProgramNode, FunctionNode, ClassNode, AnnotationNode, ItemNode, StatementNode, ParserExpressionNode}
+import bootstrap.frontend.{FrontendResult, addCapabilityDiagnostics, frontendCollectCapabilityFunctions, frontendFindCapabilityFunction, frontendGetFunctionCapabilities, frontendCheckCapabilityCalledFunction, parseDiagCode, parseDiagBaseMessage}
+
 fun requireCapabilitySnapshot(value: Bool, message: String) r: Void {
     if not value { abort(message) }
 }
-fun main() r: Int {
-    let program = ProgramNode.new()
+
+fun capabilityTokens(token: String) r: Array<String> {
+    let tokens = Array<String>()
+    tokens.push(token)
+    return tokens
+}
+
+fun capabilityDeclaration(name: String, tokens: Array<String>, line: Int) r: FunctionNode {
     let declaration = FunctionNode.new()
-    declaration.name = "sensitiveUserFunction"
-    let usingAnnotation = AnnotationNode.new("using")
-    usingAnnotation.arguments.push("NetToken")
-    declaration.decorators.push(usingAnnotation)
+    declaration.name = name
+    declaration.line = line
+    var i = 0
+    while i < tokens.length() {
+        let annotation = AnnotationNode.new("using")
+        annotation.arguments.push(tokens[i])
+        declaration.decorators.push(annotation)
+        i = i + 1
+    }
+    return declaration
+}
+
+fun capabilityFunctionItem(declaration: FunctionNode) r: ItemNode {
     let item = ItemNode.new()
     item.itemType = "Function"
     item.function = declaration
-    program.items.push(item)
-    let checker = CapabilityChecker.new()
-    checker.collectFunctions(program)
-    // Lookup is a declaration snapshot, independent of subsequent AST edits.
+    return item
+}
+
+fun capabilityClassItem(className: String, method: FunctionNode) r: ItemNode {
+    let cls = ClassNode.new()
+    cls.name = className
+    cls.methods.push(method)
+    let item = ItemNode.new()
+    item.itemType = "Class"
+    item.classNode = cls
+    return item
+}
+
+fun capabilityCallStatement(callee: String) r: StatementNode {
+    let statement = StatementNode.new()
+    statement.kind = "Expression"
+    let call = ParserExpressionNode.new()
+    call.kind = "Call"
+    call.callee = callee
+    statement.expression = call
+    return statement
+}
+
+fun capabilityErrorCount(result: FrontendResult) r: Int {
+    var count = 0
+    var i = 0
+    while i < result.diagnostics.length() {
+        if result.diagnostics[i].severity == "error" {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+fun main() r: Int {
+    // Collected capability rows belong to the collected declaration snapshot,
+    // not to later AST edits.
+    let program = ProgramNode.new()
+    let sensitive = capabilityDeclaration("sensitiveUserFunction", capabilityTokens("NetToken"), 5)
+    program.items.push(capabilityFunctionItem(sensitive))
+
+    let functions = Array<FunctionNode>()
+    let functionNames = Array<String>()
+    frontendCollectCapabilityFunctions(program, functions, functionNames)
     program.items[0].function.name = "renamedAfterCollection"
     program.items[0].function.decorators[0].arguments[0] = "FileToken"
-    requireCapabilitySnapshot(checker.findFunctionIndex("sensitiveUserFunction") == 0 and
-        checker.findFunctionIndex("renamedAfterCollection") == -1,
+
+    let snapshot = frontendFindCapabilityFunction(functions, functionNames, "sensitiveUserFunction")
+    requireCapabilitySnapshot(snapshot.name == "sensitiveUserFunction" and
+        frontendFindCapabilityFunction(functions, functionNames, "renamedAfterCollection").name == "",
         "capability names must belong to their collected declaration snapshot")
-    let caller = FunctionNode.new()
-    caller.name = "permittedCaller"
-    let allowed = AnnotationNode.new("using")
-    allowed.arguments.push("NetToken")
-    caller.decorators.push(allowed)
-    checker.checkCalledFunction(caller, caller.name, "sensitiveUserFunction", 7)
-    requireCapabilitySnapshot(not checker.result.hasErrors(),
-        "snapshot tokens must preserve the original permitted call")
-    let missing = FunctionNode.new()
-    missing.name = "missingCapabilityCaller"
-    checker.checkCalledFunction(missing, missing.name, "sensitiveUserFunction", 11)
-    requireCapabilitySnapshot(checker.result.errors.length() == 1 and
-        checker.result.errors[0].requiredToken == "NetToken" and
-        checker.result.errors[0].line == 11,
-        "snapshot propagation must keep the exact missing capability and source location")
-    checker.checkCalledFunction(missing, missing.name, "unknownUserFunction", 13)
-    requireCapabilitySnapshot(checker.result.errors.length() == 1,
+    let snapshotTokens = frontendGetFunctionCapabilities(snapshot)
+    requireCapabilitySnapshot(snapshotTokens.length() == 1 and snapshotTokens[0] == "NetToken",
+        "snapshot tokens must not follow later AST edits")
+    requireCapabilitySnapshot(frontendFindCapabilityFunction(functions, functionNames, "unknownUserFunction").name == "",
         "missing declarations must not acquire a placeholder AST owner")
-    println("PASS: capability propagation owns declaration token snapshots")
+
+    // Positive propagation: the caller holds the callee token.
+    let permitted = FrontendResult.new()
+    let permittedCaller = capabilityDeclaration("permittedCaller", capabilityTokens("NetToken"), 7)
+    frontendCheckCapabilityCalledFunction(permitted, "capability_snapshots", functions, functionNames,
+        permittedCaller, permittedCaller.name, "sensitiveUserFunction", 7)
+    requireCapabilitySnapshot(capabilityErrorCount(permitted) == 0,
+        "snapshot tokens must preserve the original permitted call")
+
+    // Negative propagation: exact token, exact location, stable text.
+    let missing = FrontendResult.new()
+    let missingCaller = capabilityDeclaration("missingCapabilityCaller", Array<String>(), 11)
+    frontendCheckCapabilityCalledFunction(missing, "capability_snapshots", functions, functionNames,
+        missingCaller, missingCaller.name, "sensitiveUserFunction", 11)
+    requireCapabilitySnapshot(missing.diagnostics.length() == 1,
+        "a missing capability must produce exactly one diagnostic")
+    let missingMessage = parseDiagBaseMessage(missing.diagnostics[0].message)
+    requireCapabilitySnapshot(capabilityErrorCount(missing) == 1 and
+        missing.diagnostics[0].line == 11 and
+        parseDiagCode(missing.diagnostics[0].message) == "E005" and
+        missingMessage == "Calling function that requires capability token in function 'missingCapabilityCaller' when calling 'sensitiveUserFunction' (requires @using(NetToken))",
+        "snapshot propagation must keep the exact missing capability and source location")
+
+    // Negative restricted operation: a stdlib call with no declaration at all.
+    let restricted = FrontendResult.new()
+    let plainCaller = capabilityDeclaration("plainCaller", Array<String>(), 13)
+    frontendCheckCapabilityCalledFunction(restricted, "capability_snapshots", functions, functionNames,
+        plainCaller, plainCaller.name, "readText", 13)
+    requireCapabilitySnapshot(restricted.diagnostics.length() == 1,
+        "a restricted operation without a token must produce exactly one diagnostic")
+    let restrictedMessage = parseDiagBaseMessage(restricted.diagnostics[0].message)
+    requireCapabilitySnapshot(capabilityErrorCount(restricted) == 1 and
+        parseDiagCode(restricted.diagnostics[0].message) == "E005" and
+        restrictedMessage == "Missing capability token for restricted operation in function 'plainCaller' when calling 'readText' (requires @using(FileToken))",
+        "restricted operations must keep their exact required token diagnostic")
+
+    // Widening: AllToken satisfies every callee token and every restricted operation.
+    let widened = FrontendResult.new()
+    let allCaller = capabilityDeclaration("allTokenCaller", capabilityTokens("AllToken"), 17)
+    frontendCheckCapabilityCalledFunction(widened, "capability_snapshots", functions, functionNames,
+        allCaller, allCaller.name, "sensitiveUserFunction", 17)
+    frontendCheckCapabilityCalledFunction(widened, "capability_snapshots", functions, functionNames,
+        allCaller, allCaller.name, "readText", 17)
+    requireCapabilitySnapshot(capabilityErrorCount(widened) == 0,
+        "AllToken must widen a caller to every known token")
+
+    // No widening toward AllToken: a specific token does not satisfy an AllToken callee.
+    let unboundedProgram = ProgramNode.new()
+    let unbounded = capabilityDeclaration("unboundedCallee", capabilityTokens("AllToken"), 19)
+    unboundedProgram.items.push(capabilityFunctionItem(unbounded))
+    let unboundedFunctions = Array<FunctionNode>()
+    let unboundedNames = Array<String>()
+    frontendCollectCapabilityFunctions(unboundedProgram, unboundedFunctions, unboundedNames)
+    let narrowed = FrontendResult.new()
+    let netCaller = capabilityDeclaration("netCaller", capabilityTokens("NetToken"), 21)
+    frontendCheckCapabilityCalledFunction(narrowed, "capability_snapshots", unboundedFunctions, unboundedNames,
+        netCaller, netCaller.name, "unboundedCallee", 21)
+    requireCapabilitySnapshot(capabilityErrorCount(narrowed) == 1 and
+        parseDiagCode(narrowed.diagnostics[0].message) == "E005",
+        "a specific token must not satisfy an AllToken callee")
+
+    // Unknown tokens are declaration errors and never become caller requirements.
+    let unknownProgram = ProgramNode.new()
+    let sneaky = capabilityDeclaration("sneaky", capabilityTokens("WeirdToken"), 23)
+    let sneakyCaps = frontendGetFunctionCapabilities(sneaky).length()
+    unknownProgram.items.push(capabilityFunctionItem(sneaky))
+    let sneakyCaller = capabilityDeclaration("sneakyCaller", Array<String>(), 25)
+    sneakyCaller.body.statements.push(capabilityCallStatement("sneaky"))
+    unknownProgram.items.push(capabilityFunctionItem(sneakyCaller))
+    let method = capabilityDeclaration("load", capabilityTokens("FancyToken"), 27)
+    let methodCaps = frontendGetFunctionCapabilities(method).length()
+    unknownProgram.items.push(capabilityClassItem("Reader", method))
+
+    let unknown = FrontendResult.new()
+    addCapabilityDiagnostics(unknown, "capability_snapshots", unknownProgram)
+    requireCapabilitySnapshot(unknown.diagnostics.length() == 2,
+        "unknown tokens must be rejected at the declaration site and must not propagate")
+    let unknownFunctionMessage = parseDiagBaseMessage(unknown.diagnostics[0].message)
+    let unknownMethodMessage = parseDiagBaseMessage(unknown.diagnostics[1].message)
+    requireCapabilitySnapshot(capabilityErrorCount(unknown) == 2 and
+        unknown.diagnostics[0].line == 23 and
+        parseDiagCode(unknown.diagnostics[0].message) == "E016" and
+        unknownFunctionMessage == "Unknown capability token 'WeirdToken' on function 'sneaky'" and
+        unknown.diagnostics[1].line == 27 and
+        parseDiagCode(unknown.diagnostics[1].message) == "E016" and
+        unknownMethodMessage == "Unknown capability token 'FancyToken' on function 'Reader.load'",
+        "unknown tokens must be rejected at the declaration site with one stable diagnostic each")
+    requireCapabilitySnapshot(sneakyCaps == 0 and methodCaps == 0,
+        "unknown tokens must never propagate to callers")
+
+    // A fully annotated module is clean end to end.
+    let okProgram = ProgramNode.new()
+    let reader = capabilityDeclaration("reader", capabilityTokens("FileToken"), 29)
+    reader.body.statements.push(capabilityCallStatement("readText"))
+    okProgram.items.push(capabilityFunctionItem(reader))
+    let okCaller = capabilityDeclaration("okCaller", capabilityTokens("FileToken"), 31)
+    okCaller.body.statements.push(capabilityCallStatement("reader"))
+    okProgram.items.push(capabilityFunctionItem(okCaller))
+    let ok = FrontendResult.new()
+    addCapabilityDiagnostics(ok, "capability_snapshots", okProgram)
+    requireCapabilitySnapshot(ok.diagnostics.length() == 0 and capabilityErrorCount(ok) == 0,
+        "annotated declarations must produce no capability diagnostic")
+
+    println("PASS: capability propagation owns declaration token snapshots and a closed token vocabulary")
     return 0
 }
 main()

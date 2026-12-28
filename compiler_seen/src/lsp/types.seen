@@ -688,7 +688,7 @@ class InitializeResult {
 fun InitializeResult_new() r: InitializeResult {
     let result = InitializeResult{
         capabilities: ServerCapabilities(),
-        serverInfo: ServerInfo{name: "Seen Language Server", version: "0.25.1"}
+        serverInfo: ServerInfo{name: "Seen Language Server", version: "0.26.0"}
     }
     return result
 }

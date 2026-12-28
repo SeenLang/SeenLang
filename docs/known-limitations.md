@@ -38,11 +38,15 @@ docs.
   alias.
 - `seen --version` / `seen -v` and `seen --help` / `seen -h` are supported by
   the shipped compiler.
-- These are not compiler commands: `seen init`, `seen fmt`, `seen format`, and
-  `seen clean`. They fail with an `Unknown command` error and the usage text.
-  Formatting is available only through the language server.
-- `seen test <project>` exists in the 0.23.0 development compiler but not in
-  the published 0.22.11 release. It runs one worker at a time (`--jobs 1`).
+- `seen init` and `seen clean` remain intentionally unsupported; create a
+  manifest and remove ignored artifacts explicitly. `seen fmt`, `seen lint`,
+  `seen bench`, `seen fuzz`, and `seen guide` are shipped offline commands in
+  0.26.0; `fmt --check` never rewrites source and `fuzz` mutates only ignored
+  scratch.
+- `seen test <project>` runs one worker at a time (`--jobs 1`). Its result
+  cache is content/profile/target keyed; `--incremental=force` and
+  `--incremental=off` are explicit bypasses when the caller does not want
+  reuse.
 - The shipped backend selector is LLVM-only. `--backend=c` is intentionally
   unsupported until a production C backend is wired into the release entrypoint.
 

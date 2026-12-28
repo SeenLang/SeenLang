@@ -26,6 +26,7 @@ fun collectDeadCodeWarnings(program: ProgramNode) r: Array<DeadCodeWarning> {
     let warnings = Array<DeadCodeWarning>()
 
     deadCollectUnreachableWarnings(program, warnings)
+    deadCollectUnreachableWhenArmWarnings(program, warnings)
     deadCollectUnusedLocalWarnings(program, warnings)
     deadCollectUnusedParameterWarnings(program, warnings)
     deadCollectUnusedImportWarnings(program, warnings)
@@ -882,6 +883,105 @@ fun deadComputeReachableFunctions(program: ProgramNode) r: Array<String> {
     }
 
     return reachable
+}
+
+fun deadWhenArmPatternKey(arm: ParserExpressionNode) r: String {
+    if arm.kind != "PatternArm" or arm.operands.length() != 2 { return "" }
+    let pattern = arm.operands[0]
+    if pattern.variableName == "Wildcard" or pattern.variableName == "Variable" {
+        return "*"
+    }
+    if pattern.variableName == "Is" and pattern.operands.length() == 0 and
+        pattern.arguments.length() == 0 and pattern.literalValue != "" {
+        return "is:" + pattern.literalValue
+    }
+    if pattern.variableName == "Literal" {
+        if pattern.literalType == "Null" { return "lit:null" }
+        if pattern.literalValue != "" {
+            return "lit:" + pattern.literalType + ":" + pattern.literalValue
+        }
+    }
+    return ""
+}
+
+fun deadCollectUnreachableWhenInExpression(warnings: Array<DeadCodeWarning>,
+    expr: ParserExpressionNode, fallbackLine: Int) r: Void {
+
+    if expr.kind == "" or expr.kind == "None" { return }
+    if expr.kind == "WhenExpression" {
+        var sawCatchAll = false
+        let covered = Array<String>()
+        var armIdx = 0
+        while armIdx < expr.arguments.length() {
+            let arm = expr.arguments[armIdx]
+            if arm.kind == "PatternArm" {
+                let key = deadWhenArmPatternKey(arm)
+                if sawCatchAll {
+                    deadAddWarning(warnings, "W006",
+                        "unreachable `when` arm after catch-all arm",
+                        fallbackLine, 1, 5)
+                } else if key != "" and key != "*" and
+                    deadArrayContains(covered, key) {
+                    deadAddWarning(warnings, "W006",
+                        "unreachable duplicate `when` arm",
+                        fallbackLine, 1, 5)
+                }
+                if key == "*" {
+                    sawCatchAll = true
+                } else if key != "" and not deadArrayContains(covered, key) {
+                    covered.push(key)
+                }
+            }
+            armIdx = armIdx + 1
+        }
+    }
+    var oi = 0
+    while oi < expr.operands.length() {
+        deadCollectUnreachableWhenInExpression(warnings, expr.operands[oi], fallbackLine)
+        oi = oi + 1
+    }
+    var ai = 0
+    while ai < expr.arguments.length() {
+        deadCollectUnreachableWhenInExpression(warnings, expr.arguments[ai], fallbackLine)
+        ai = ai + 1
+    }
+}
+
+fun deadCollectUnreachableWhenInBlock(warnings: Array<DeadCodeWarning>,
+    block: BlockNode) r: Void {
+
+    var i = 0
+    while i < block.statements.length() {
+        let stmt = block.statements[i]
+        deadCollectUnreachableWhenInExpression(warnings, stmt.initializer, stmt.line)
+        deadCollectUnreachableWhenInExpression(warnings, stmt.returnValue, stmt.line)
+        deadCollectUnreachableWhenInExpression(warnings, stmt.expression, stmt.line)
+        deadCollectUnreachableWhenInExpression(warnings, stmt.condition, stmt.line)
+        deadCollectUnreachableWhenInExpression(warnings, stmt.loopCondition, stmt.line)
+        deadCollectUnreachableWhenInBlock(warnings, stmt.thenBranch)
+        deadCollectUnreachableWhenInBlock(warnings, stmt.elseBranch)
+        deadCollectUnreachableWhenInBlock(warnings, stmt.loopBody)
+        i = i + 1
+    }
+}
+
+fun deadCollectUnreachableWhenArmWarnings(program: ProgramNode,
+    warnings: Array<DeadCodeWarning>) r: Void {
+
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Function" {
+            deadCollectUnreachableWhenInBlock(warnings, item.function.body)
+        } else if item.itemType == "Class" {
+            var mi = 0
+            while mi < item.classNode.methods.length() {
+                deadCollectUnreachableWhenInBlock(warnings, item.classNode.methods[mi].body)
+                mi = mi + 1
+            }
+        }
+        i = i + 1
+    }
 }
 
 fun deadCollectUnusedPrivateFunctionWarnings(program: ProgramNode,

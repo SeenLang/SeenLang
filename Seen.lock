@@ -1,7 +1,7 @@
 version = 2
-manifest_sha256 = "e1ea52ee907e0711eb64012abc2c8d7a5a4e67ddde4a64177cd7ef1cbae1a5ca"
+manifest_sha256 = "8fcf4e18ad6c505236aeb1be7cc4be412ac574c09c5e0395024859b927595ee0"
 
 [root]
 name = "seenlang"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = []

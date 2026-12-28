@@ -54,7 +54,7 @@ import str.string.{StringBuilder}
 import typechecker.safety_mode.{dropModeEnabled}
 import typechecker.semantic_registry.{semanticFuturePayload}
 import typechecker.ownership_rules.{ownershipNullableHeaderPayload, ownershipNullableHeaderTypeFor, ownershipIsSourceNullableHeader}
-import codegen.ir_module_function_identity.{moduleClassInheritanceClosedParentImpl, modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner}
+import codegen.ir_module_function_identity.{moduleClassInheritanceClosedParentImpl, modulePhysicalClassRowImpl, modulePhysicalRowMayNameImpl, moduleClassInheritanceSourceSpellingImpl, moduleClassInheritanceParentImpl, moduleClassInheritanceDeclarationCountImpl, moduleClosedTypeIdentityImpl, moduleSourceDeclarationOwnerImpl, g_moduleFunctionOwner, moduleFunctionBindingRegistryImpl}
 import codegen.ir_optimization.{getNextRegFn}
 import codegen.type_registry_core.{findStructReg}
 import codegen.ir_type_mapping.{isDataTypeImpl, isDeclaredNonGenericClassImpl}
@@ -304,6 +304,88 @@ fun dropNoteStatementPosition(line: Int, column: Int) r: Void {
 fun dropStatementPositionText() r: String {
     return g_dropStatementLine.toString() + ":" +
         g_dropStatementColumn.toString()
+}
+
+// ---- Linear resources (@linear) -------------------------------------------
+//
+// A class that carries @linear has no implicit drop: the ownership checker
+// (ownership_checker.seen) requires every owner of such a value to be consumed
+// exactly once, so code generation must never destroy one on a scope exit, on
+// a return or loop edge, on an overwrite or on a discarded temporary. The
+// implicit drop decisions of this module and of ir_autofree_state.seen
+// therefore skip a linear type; an explicit free()/drop() of the owner still
+// lowers through the ordinary explicit path and is untouched. Glue definitions
+// stay complete, so an explicit free releases what the resource owns.
+
+var g_dropLinearOwners: Array<String> = Array<String>()
+var g_dropLinearOwnerRows: Int = -1
+var g_dropLinearCacheNames: Array<String> = Array<String>()
+var g_dropLinearCacheValues: Array<Int> = Array<Int>()
+
+// Owners of the @linear classes the codegen registry knows. The registry's
+// decorator table is append-only, so it is rescanned only when it grew.
+fun dropLinearOwnerNames() r: Array<String> {
+    let registry = moduleFunctionBindingRegistryImpl()
+    let rows = registry.decoratorNames.length()
+    if rows != g_dropLinearOwnerRows {
+        let owners = Array<String>()
+        var i = 0
+        while i < rows {
+            if registry.decoratorNames[i] == "linear" {
+                owners.push(registry.decoratorOwners[i])
+            }
+            i = i + 1
+        }
+        g_dropLinearOwners = owners
+        g_dropLinearOwnerRows = rows
+        g_dropLinearCacheNames = Array<String>()
+        g_dropLinearCacheValues = Array<Int>()
+    }
+    return g_dropLinearOwners
+}
+
+// True when a value of this type is a @linear resource.
+fun dropTypeIsLinear(typeName: String) r: Bool {
+    if typeName == "" { return false }
+    let owners = dropLinearOwnerNames()
+    if owners.length() == 0 { return false }
+    var cached = g_dropLinearCacheNames.length() - 1
+    while cached >= 0 {
+        if g_dropLinearCacheNames[cached] == typeName {
+            return g_dropLinearCacheValues[cached] == 1
+        }
+        cached = cached - 1
+    }
+    let physical = dropPhysicalType(typeName)
+    let canonical = dropCanonicalType(typeName)
+    let closed = moduleClosedTypeIdentityImpl(typeName, g_moduleFunctionOwner)
+    var found = 0
+    var i = 0
+    while i < owners.length() {
+        let owner = owners[i]
+        if owner == typeName or owner == physical or owner == canonical or
+            (closed != "" and owner == closed) or
+            owner.endsWith("::" + physical) or owner.endsWith("." + physical) {
+
+            found = 1
+        }
+        i = i + 1
+    }
+    if found == 0 {
+        let registry = moduleFunctionBindingRegistryImpl()
+        if registry.hasDecorator(physical, "linear") {
+            found = 1
+        } else if closed != "" and registry.hasDecorator(closed, "linear") {
+            found = 1
+        }
+    }
+    if g_dropLinearCacheNames.length() > 4096 {
+        g_dropLinearCacheNames = Array<String>()
+        g_dropLinearCacheValues = Array<Int>()
+    }
+    g_dropLinearCacheNames.push(typeName)
+    g_dropLinearCacheValues.push(found)
+    return found == 1
 }
 
 // Bind the type registry the glue builder reads. excludedTypes is a
@@ -4567,7 +4649,11 @@ fun emitDropOwnersFrom(output: StringBuilder,
     while i >= g_dropOwnerBase and
         g_dropOwnerIndexes[i] >= firstActiveIndex {
 
-        if skipVar == "" or g_dropOwnerNames[i] != skipVar {
+        // A @linear owner is never destroyed by a scope exit: the checker
+        // requires it to have been consumed before control gets here.
+        if (skipVar == "" or g_dropOwnerNames[i] != skipVar) and
+            not dropTypeIsLinear(dropOwnerType(i)) {
+
             emitDropSlotWithRegBox(output, dropOwnerType(i),
                 dropOwnerReg(i))
         }
@@ -4598,7 +4684,9 @@ fun emitScopeExitDrops(output: StringBuilder,
     var i = varNames.length() - 1
     while i >= 0 {
         if i < varTypes.length() and i < varRegs.length() and
-            varNames[i] != skipVar {
+            varNames[i] != skipVar and
+            not dropTypeIsLinear(varTypes[i]) {
+
             emitDropSlotWithRegBox(output, varTypes[i], varRegs[i])
         }
         i = i - 1
@@ -4683,7 +4771,11 @@ fun emitDropTempsSince(output: StringBuilder, mark: Int)
     if floor < g_dropTempFloor { floor = g_dropTempFloor }
     var i = g_dropTempCount - 1
     while i >= floor {
-        emitDropValue(output, dropTempTypeAt(i), dropTempRegAt(i))
+        // A @linear temporary popped after a call owns nothing to drop: the
+        // checker rejects a linear value that reaches such a position.
+        if not dropTypeIsLinear(dropTempTypeAt(i)) {
+            emitDropValue(output, dropTempTypeAt(i), dropTempRegAt(i))
+        }
         i = i - 1
     }
     if g_dropTempCount > floor { g_dropTempCount = floor }

@@ -1,0 +1,20 @@
+// EXPECT: E_LINEAR_LEAK
+// EXPECT-TEXT: 'ticket' is a @linear resource
+// EXPECT-TEXT: this return
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun check(flag: Bool) r: Int {
+    let ticket = Ticket{id: 4}
+    if flag {
+        return ticket.id
+    }
+    ticket.free()
+    return 0
+}
+
+fun main() r: Int {
+    return check(true)
+}

@@ -1,0 +1,109 @@
+// Opt-in @linear resource runtime and drop-glue contract:
+//   1. Every @linear owner is consumed exactly once across transfers, branches,
+//      early returns, loops, and defer.
+//   2. Codegen emits no implicit scope-exit, overwrite, or temporary drop for
+//      @linear owners; explicit `.free()` releases the object cleanly and
+//      returns live heap bytes to baseline.
+//   3. @c_resource continues to run its registered destructor automatically at
+//      scope exit without interfering with @linear resources.
+
+var g_c_released: Int = 0
+var g_linear_closed: Int = 0
+
+extern "C" fun seen_memory_used_bytes() r: Int64
+
+fun usedBytes() r: Int64 {
+    var used: Int64 = 0
+    unsafe {
+        used = seen_memory_used_bytes()
+    }
+    return used
+}
+
+@linear
+class LinearToken {
+    var id: Int
+    var payload: Array<Int>
+}
+
+@c_resource("releaseForeign")
+class ForeignToken {
+    var id: Int
+}
+
+fun releaseForeign(handle: Int) r: Void {
+    unsafe {
+        g_c_released = g_c_released + 1
+        let token = handle as ForeignToken
+        token.free()
+    }
+}
+
+fun openLinear(id: Int) r: LinearToken {
+    let payload = Array<Int>()
+    payload.push(id)
+    payload.push(id + 1)
+    return LinearToken{id: id, payload: payload}
+}
+
+fun closeLinear(own token: LinearToken) r: Int {
+    let sum = token.id + token.payload.length()
+    g_linear_closed = g_linear_closed + 1
+    token.free()
+    return sum
+}
+
+fun transferLinear(own token: LinearToken) r: LinearToken {
+    return token
+}
+
+fun runRound(seed: Int) r: Int {
+    let foreign = ForeignToken{id: seed}
+    let a = openLinear(seed)
+    let b = transferLinear(a)
+    var total = foreign.id
+    if seed % 2 == 0 {
+        total = total + closeLinear(b)
+    } else {
+        let c = openLinear(seed + 10)
+        defer { c.free() }
+        total = total + closeLinear(b) + c.id
+    }
+    return total
+}
+
+fun main() r: Int {
+    // Warm up allocator pools before measuring steady-state retention.
+    let _ = runRound(0)
+    let _ = runRound(1)
+    g_c_released = 0
+    g_linear_closed = 0
+    let baseline = usedBytes()
+
+    var sum = 0
+    var i = 0
+    while i < 40 {
+        sum = sum + runRound(i)
+        i = i + 1
+    }
+
+    let after = usedBytes()
+    if g_c_released != 40 {
+        println("FAIL: expected 40 @c_resource releases, got {g_c_released}")
+        return 1
+    }
+    if g_linear_closed != 40 {
+        println("FAIL: expected 40 @linear closes, got {g_linear_closed}")
+        return 1
+    }
+    if after > baseline + 4096 {
+        println("FAIL: memory grew from {baseline} to {after}")
+        return 1
+    }
+    if sum == 0 {
+        println("FAIL: unexpected zero sum")
+        return 1
+    }
+    println("PASS: linear resource contract")
+    return 0
+}

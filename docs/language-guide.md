@@ -1353,7 +1353,8 @@ import main_helper.{helperValue}   // main_helper.seen is compiled because of th
 
 ## Effects and Capabilities
 
-Functions can declare required capabilities with `effect(Token)`:
+A function declares the capability tokens it requires with `effect(Token)` or
+`@using(Token)`; the two spellings are equivalent:
 
 ```seen
 effect(FileToken)
@@ -1367,8 +1368,30 @@ fun start(token: FileToken) r: String {
 }
 ```
 
-Effects propagate through calls; missing or wrong capability tokens are
-diagnosed by the compiler.
+The token vocabulary is closed. A declaration may name only `FileToken`,
+`NetToken`, `ProcessToken`, `EnvToken`, `DynLoadToken`, or `AllToken`. Any
+other argument is a compile error at the declaration: `E016`, "Unknown
+capability token '<Token>' on function '<name>'". An unknown token never
+becomes a requirement for callers.
+
+Tokens propagate per function:
+
+- A caller must declare every token its callee declares, or `AllToken`.
+- A restricted operation (`readText`, `fetch`, `execCommand`, and similar)
+  requires its own token even when no callee declares one.
+- `AllToken` on a caller covers every known token. `AllToken` on a callee is a
+  requirement in itself; a specific token does not widen to it.
+
+A missing token is `E005`: "Missing capability token for restricted
+operation" or "Calling function that requires capability token", naming the
+caller, the callee, and `requires @using(<Token>)`. Calls into imported
+functions are checked the same way against the imported declaration.
+
+Tokens are per function and closed: there are no parametric or refinement
+effects, and no runtime effect handlers. Capability validation runs in the
+full frontend pass, for a module that declares at least one capability
+annotation. The declaration-only scan that registers declarations skips it,
+exactly as it skips typechecking and macro expansion.
 
 ## Annotations
 

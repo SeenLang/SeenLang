@@ -1,0 +1,18 @@
+// EXPECT: E_LINEAR_ESCAPE
+// EXPECT-TEXT: declares a 'drop()' destructor
+// EXPECT: E_LINEAR_LEAK
+// EXPECT-TEXT: 'this' is a @linear resource
+@linear
+class BadDropTicket {
+    var id: Int
+
+    fun drop() r: Void {
+        let _ = this.id
+    }
+}
+
+fun main() r: Int {
+    let t = BadDropTicket{id: 1}
+    t.free()
+    return 0
+}

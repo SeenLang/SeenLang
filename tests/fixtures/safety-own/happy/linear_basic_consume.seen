@@ -1,0 +1,63 @@
+// OUTPUT: PASS: linear_basic_consume
+// Opt-in @linear resource: every owner is consumed exactly once across
+// transfers, branches, early returns, loops, defer and explicit free().
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun consume(own t: Ticket) r: Int {
+    let id = t.id
+    t.free()
+    return id
+}
+
+fun passthrough(own t: Ticket) r: Ticket {
+    return t
+}
+
+fun branchConsume(flag: Bool, seed: Int) r: Int {
+    let t = Ticket{id: seed}
+    if flag {
+        return consume(t)
+    }
+    return consume(passthrough(t))
+}
+
+fun deferConsume(seed: Int) r: Int {
+    let t = Ticket{id: seed}
+    defer { t.free() }
+    if seed > 5 {
+        return t.id + 1
+    }
+    return t.id
+}
+
+fun loopConsume(n: Int) r: Int {
+    var sum = 0
+    var i = 0
+    while i < n {
+        let t = Ticket{id: i}
+        if i == 2 {
+            sum = sum + consume(t)
+            break
+        }
+        sum = sum + consume(t)
+        i = i + 1
+    }
+    return sum
+}
+
+fun main() r: Int {
+    let a = branchConsume(true, 10)
+    let b = branchConsume(false, 20)
+    let c = deferConsume(7)
+    let d = deferConsume(3)
+    let e = loopConsume(5)
+    if a != 10 or b != 20 or c != 8 or d != 3 or e != 3 {
+        println("FAIL: linear_basic_consume")
+        return 1
+    }
+    println("PASS: linear_basic_consume")
+    return 0
+}

@@ -1,0 +1,19 @@
+// EXPECT: E_LINEAR_DOUBLE_CONSUME
+// EXPECT-TEXT: 'ticket' is a @linear resource that was already
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun consume(own t: Ticket) r: Int {
+    let id = t.id
+    t.free()
+    return id
+}
+
+fun main() r: Int {
+    let ticket = Ticket{id: 9}
+    let a = consume(ticket)
+    let b = consume(ticket)
+    return a + b
+}

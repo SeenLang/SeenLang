@@ -1,7 +1,7 @@
 # CLI Reference
 
-This page documents the current **0.23.0 development source (unreleased)**.
-The latest published compiler is **0.22.13**. Both use `seen compile`; the
+This page documents the current **0.26.0 development source (unreleased)**.
+The latest published compiler is **0.25.0**. Both use `seen compile`; the
 legacy build subcommand is unsupported.
 
 ## Commands
@@ -213,6 +213,121 @@ certification: production/Seen TSan remains uncertified, and ASan/MSan are not
 general runnable test profiles. See [Testing](testing.md) for the containment,
 instrumentation and acceptance contracts.
 
+### Offline Developer Commands
+
+These commands are offline, need no external dependencies, and reuse the
+existing formatter, frontend diagnostics, compiler artifact root, and process
+primitives. They share one exit-code contract:
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | Success, or nothing to report |
+| `1` | Usage, input, or diagnostic failure |
+| `2` | The command found something: `fmt --check` differences, lint findings, a failing bench run, or a saved fuzz crash repro |
+
+Unknown options, missing values, wrong arity, and extra operands are usage
+errors with exit code `1` and the command usage text.
+
+#### `seen guide`
+
+```bash
+seen guide [--list] [--topic <name>]
+```
+
+Prints the guide embedded in the compiler. The first line is
+`Seen guide <version>`, so the guide is versioned with the compiler, and the
+same text is tracked in `skills/seen/SKILL.md` between its `seen-guide`
+markers. `--list` prints the topic names; `--topic <name>` prints one topic.
+An unknown topic fails with `[guide.002.unknown_topic]` and lists the known
+topics; combining `--list` with `--topic` fails with `[guide.001.conflict]`.
+
+#### `seen fmt`
+
+```bash
+seen fmt <input.seen>... [--check] [--language <lang>] [--indent <n>] [--tabs]
+         [--line-width <n>] [--no-sort-imports] [--no-trailing-comma]
+```
+
+Formats each file in place with the same formatter the language server uses,
+so CLI and editor output agree. A file is only rewritten when the formatted
+text differs, and the rewrite is atomic. At most 64 paths may be given.
+
+`--check` never writes: it prints `would reformat <path>` for every file that
+needs formatting and exits `2`. Without `--check`, each changed file prints
+`formatted <path>` and the command exits `0`. Both modes end with a summary
+line (`fmt: <n> file(s) checked, <m> need formatting` or
+`fmt: <n> file(s) processed, <m> formatted`).
+
+Manifest `[format]` settings (`indent`, `line-width`, `trailing-comma`,
+`sort-imports`) apply unless a command option overrides them. `--indent`
+accepts 1 through 16 and `--line-width` accepts 20 through 1000; out-of-range
+values fail with `[fmt.001.invalid]`. Unreadable inputs fail with
+`[fmt.002.unreadable]`, a missing language pack with `[fmt.003.language]`, and
+a failed write with `[fmt.004.write]`.
+
+#### `seen lint`
+
+```bash
+seen lint <input.seen>... [--language <lang>] [--rules-only] [--max-findings <n>]
+```
+
+Reports frontend diagnostics (printed exactly as `seen check` prints them) plus
+deterministic textual rules. Rule findings use the stable form
+`<path>:<line>:<column>: warning[<code>]: <message>` with these codes:
+
+| Code | Rule |
+|------|------|
+| `lint.001.trailing-whitespace` | A line ends with a space or tab |
+| `lint.002.tab-indent` | Indentation contains a tab |
+| `lint.003.missing-final-newline` | The file does not end with a newline |
+| `lint.004.mixed-line-endings` | The file mixes CRLF and LF line endings |
+| `lint.005.todo-marker` | A line contains `TODO`, `FIXME`, or `XXX` |
+
+`--rules-only` skips the frontend pass. `--max-findings` bounds printed rule
+findings per file (1 through 1000, default 100) and prints a truncation notice
+when more exist. The command exits `2` when it reports findings, `1` for an
+unreadable input, a missing language pack, or a frontend error, and `0` when
+nothing is reported.
+
+#### `seen bench`
+
+```bash
+seen bench <input.seen> [--iterations <n>] [--warmup <n>] [--language <lang>] [--no-cache]
+```
+
+Compiles the program once into compiler scratch and executes it a bounded
+number of times. `--iterations` accepts 1 through 100 (default 5) and
+`--warmup` accepts 0 through 10 (default 1). Each measured run prints
+`bench: run <i>: <nanoseconds> ns`, followed by `min`, `median`, `mean`, and
+`max` lines in nanoseconds taken from the runtime monotonic clock. The scratch
+binary is removed before the command returns. A non-zero program exit is
+reported and makes the command exit `2`; a failed compile exits `1` with
+`[bench.002.compile]`.
+
+#### `seen fuzz`
+
+```bash
+seen fuzz <input.seen> [--seed <n>] [--iterations <n>] [--max-bytes <n>]
+          [--corpus-dir <name>] [--repro-dir <name>] [--language <lang>]
+          [--keep-scratch]
+```
+
+Runs coverage-guided, seeded, bounded fuzzing on `<input.seen>` with zero
+external dependencies. The compiler builds `<input.seen>` once with built-in
+statement/branch edge-coverage instrumentation (`seen_fuzz_record_edge`),
+evaluates inputs from `--corpus-dir` (default `fuzz/corpus` inside compiler
+scratch), and mutates corpus entries (byte replace, insert, delete, duplicate,
+splice, append). Each candidate is passed to the target both as `argv[1]` and
+on standard input; inputs that discover new AFL-style edge/hit-count buckets
+are added to `--corpus-dir` and queued for further mutation.
+
+`--seed` accepts 1 through 2147483647 (default 1), `--iterations` accepts 1
+through 10000 (default 32), and `--max-bytes` accepts 64 through 65536 (default
+4096). Any non-zero target exit (including `abort()` and bounds-check traps)
+is saved to `--repro-dir` (a safe relative path inside compiler scratch,
+default `fuzz/repro`), and makes the command exit `2`. Candidate scratch files
+are removed unless `--keep-scratch` is given; corpus and repro files are kept.
+
 ### Packaging Commands
 
 ```bash
@@ -351,8 +466,8 @@ a dash-prefixed input path and `--output=--name.seen` for a dash-prefixed output
 path.
 `import-c` generates Seen `extern fun` declarations from C headers.
 `lsp` starts the built-in stdio language server for editor clients; it is not
-an interactive shell command. Formatting is available through LSP and does not
-add a standalone formatter command.
+an interactive shell command. The standalone `seen fmt` command uses the same
+formatter as the language server.
 
 ## PGO Workflow
 
@@ -407,9 +522,10 @@ and exported-module full-LTO eligibility restrictions are unchanged.
 ## Unsupported Source-Wrapper Commands
 
 The compiler intentionally does not expose the legacy source-wrapper commands
-`build`, `init`, `fmt`, `format`, or `clean`. These commands fail with a clear
-diagnostic. Use `seen compile` for builds and project-specific scripts for
-scaffolding and cleanup.
+`build`, `init`, or `clean`. These commands fail with a clear diagnostic. Use
+`seen compile` for builds and project-specific scripts for scaffolding and
+cleanup. `seen fmt` and its `format` alias are supported offline formatter
+commands; see [Offline Developer Commands](#offline-developer-commands).
 
 The compiler is LLVM-only. Passing `--backend=c` to `seen compile` fails with an
 explicit unsupported-backend diagnostic.

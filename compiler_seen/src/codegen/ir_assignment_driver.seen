@@ -3,7 +3,8 @@ import codegen.ir_string_collect.{typeIsSpelledImpl}
 import codegen.ir_codegen_state.{getSharedCodegenState}
 import codegen.ir_type_mapping.{isTopLevelNullableTypeImpl}
 import codegen.ir_module_function_identity.{prepareModuleFunctionValueExpressionImpl}
-import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor}
+import codegen.ir_bounds_proof_state.{consumeBoundsProof, boundsSnapshotFor, boundsSnapshotLen, boundsSnapshotData, boundsPredicateFor, recordBoundsAccessDecision, recordBoundsElisionAccess}
+import codegen.ir_index_access_plan.{shouldUsePointerIndexAccessImpl}
 // ir_assignment_driver.seen - recursive assignment lowering.
 
 import parser.real_parser.{ParserExpressionNode, StatementNode}
@@ -726,12 +727,20 @@ fun resolveMemberwiseValuePlaceState(ctx: CodegenLoweringContext,
             let labels = emitIndexBoundsCheckState(getSharedCodegenState().output, base, index,
                 getFeatureBoundsCheckEnabledImpl(), getFeatureBoundsCheckLabelCountImpl())
             setFeatureBoundsCheckLabelCountImpl(labels)
+            // This path resolves the element address for take/replace/swap and
+            // never consults a proof, so its check always stays.
+            var placeOutcome: String = "retained"
+            if getFeatureBoundsCheckEnabledImpl() == 0 { placeOutcome = "disabled" }
+            recordBoundsElisionAccess(place.operands[0], place.operands[1],
+                "value-place-runtime-check", placeOutcome)
             let dataSlot = getNextRegFn(getFeatureRegBoxImpl())
             data = getNextRegFn(getFeatureRegBoxImpl())
             getSharedCodegenState().output.append("  " + dataSlot + " = getelementptr inbounds %SeenArray, ptr " +
                 base + ", i32 0, i32 3\n")
             getSharedCodegenState().output.append("  " + data + " = load ptr, ptr " + dataSlot + "\n")
         } else if baseType.startsWith("*") {
+            recordBoundsElisionAccess(place.operands[0], place.operands[1],
+                "raw-pointer-index", "unchecked")
             data = getNextRegFn(getFeatureRegBoxImpl())
             getSharedCodegenState().output.append("  " + data + " = inttoptr i64 " + base + " to ptr\n")
         }
@@ -968,6 +977,11 @@ fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
     if arrayType.startsWith("Array<") and (dropUsesMemberwiseCopyState(elementType) or physicalElement) {
         let nextBoundsCount = emitIndexBoundsCheckState(getSharedCodegenState().output, arrayReg, indexReg,
             boundsCheckEnabled, boundsCheckLabelCount)
+        // A memberwise-copy or inline element write keeps its own check: this
+        // path emits no proof and no snapshot, and the report says so.
+        var structuralOutcome: String = "retained"
+        if boundsCheckEnabled == 0 { structuralOutcome = "disabled" }
+        recordBoundsElisionAccess(array, index, "structural-element-write", structuralOutcome)
         if physicalElement and dropSameInlinePlaceState(indexAccess, value) {
             return AssignmentDriverResult.new(nextBoundsCount)
         }
@@ -1007,20 +1021,27 @@ fun generateIndexAssignmentPartsState(ctx: CodegenLoweringContext,
         }
         return AssignmentDriverResult.new(nextBoundsCount)
     }
+    var proofConsumed = false
     var checked = boundsCheckEnabled
     if checked == 1 and consumeBoundsProof(array, index) {
+        proofConsumed = true
         getSharedCodegenState().output.append("  ; bounds-proof: canonical zero-to-stable-length write\n")
         checked = 0
     }
     var snapshotLen: String = ""
     var snapshotData: String = ""
     var snapshotInRange: String = ""
+    var snapshotApplied = false
     let snapshot = boundsSnapshotFor(array)
     if snapshot >= 0 and arrayType.startsWith("Array<") {
         snapshotLen = boundsSnapshotLen(snapshot)
         snapshotData = boundsSnapshotData(snapshot)
         snapshotInRange = boundsPredicateFor(array, index)
+        snapshotApplied = checked == 1 and snapshotLen != ""
     }
+    // The report records the decision taken here and emits nothing itself.
+    recordBoundsAccessDecision(array, index, shouldUsePointerIndexAccessImpl(arrayType),
+        boundsCheckEnabled, proofConsumed, snapshotApplied, snapshotInRange)
     let newBoundsCount = emitPreparedIndexAssignmentState(getSharedCodegenState().output, arrayReg,
         indexReg, valueReg, arrayType, value.kind, valueSeenType,
         checked, boundsCheckLabelCount, snapshotLen, snapshotData, snapshotInRange)

@@ -132,3 +132,248 @@ fun nestAccessTag(dataReg: String) r: String {
     }
     return ""
 }
+// Bounded elision report: one record per index access the lowering decides
+// on, naming why its bounds check was removed, kept, delegated or left out.
+// The report is data only: recording is off by default, emits nothing into
+// the IR, and keeps fixed-size tables, so lowering output is identical with
+// and without it and a self-build stays byte-identical. A driver that prints
+// it reads the accessors below and resets them once per unit it reports on.
+//
+// Outcomes: "elided" (a sound proof removed the branch), "retained" (a
+// runtime branch is emitted), "delegated" (a callee owns the check),
+// "unchecked" (raw-pointer indexing inside unsafe) and "disabled" (the
+// caller turned checks off). An unrecognised outcome is counted as
+// "disabled", never as an elision.
+//
+// Reasons: "canonical-zero-to-stable-length", "proven-range-predicate",
+// "hoisted-range-predicate", "loop-snapshot-length", "runtime-length-check",
+// "structural-element-write", "value-place-runtime-check",
+// "operator-index-call", "raw-pointer-index" and "caller-disabled-checks".
+var g_elisionReportEnabled: Bool = false
+var g_elisionSiteTexts: Array<String> = Array<String>()
+var g_elisionSiteReasons: Array<String> = Array<String>()
+var g_elisionSiteOutcomes: Array<String> = Array<String>()
+var g_elisionSitesDropped: Int = 0
+var g_elisionAccessTotal: Int = 0
+var g_elisionElidedTotal: Int = 0
+var g_elisionRetainedTotal: Int = 0
+var g_elisionDelegatedTotal: Int = 0
+var g_elisionUncheckedTotal: Int = 0
+var g_elisionDisabledTotal: Int = 0
+var g_elisionReasonNames: Array<String> = Array<String>()
+var g_elisionReasonAccesses: Array<Int> = Array<Int>()
+var g_elisionReasonElided: Array<Int> = Array<Int>()
+var g_elisionOverflowAccesses: Int = 0
+var g_elisionOverflowElided: Int = 0
+
+// The tables are bounded: at most this many site records, distinct reasons
+// and characters per site key are kept; everything past a bound is counted
+// instead of stored.
+fun boundsElisionSiteLimit() r: Int { return 256 }
+fun boundsElisionReasonLimit() r: Int { return 32 }
+fun boundsElisionSiteKeyLimit() r: Int { return 512 }
+
+fun configureBoundsElisionReport(enabled: Bool) r: Void {
+    g_elisionReportEnabled = enabled
+}
+fun boundsElisionReportEnabled() r: Bool { return g_elisionReportEnabled }
+// Clears the recorded data and keeps the enabled flag: a caller that reports
+// per module resets between modules without re-arming recording.
+fun resetBoundsElisionReport() r: Void {
+    g_elisionSiteTexts = Array<String>()
+    g_elisionSiteReasons = Array<String>()
+    g_elisionSiteOutcomes = Array<String>()
+    g_elisionSitesDropped = 0
+    g_elisionAccessTotal = 0
+    g_elisionElidedTotal = 0
+    g_elisionRetainedTotal = 0
+    g_elisionDelegatedTotal = 0
+    g_elisionUncheckedTotal = 0
+    g_elisionDisabledTotal = 0
+    g_elisionReasonNames = Array<String>()
+    g_elisionReasonAccesses = Array<Int>()
+    g_elisionReasonElided = Array<Int>()
+    g_elisionOverflowAccesses = 0
+    g_elisionOverflowElided = 0
+}
+
+// Counts one access in the outcome totals; true when it was an elision.
+fun noteBoundsElisionOutcome(outcome: String) r: Bool {
+    if outcome == "elided" { g_elisionElidedTotal = g_elisionElidedTotal + 1; return true }
+    if outcome == "retained" { g_elisionRetainedTotal = g_elisionRetainedTotal + 1; return false }
+    if outcome == "delegated" { g_elisionDelegatedTotal = g_elisionDelegatedTotal + 1; return false }
+    if outcome == "unchecked" { g_elisionUncheckedTotal = g_elisionUncheckedTotal + 1; return false }
+    g_elisionDisabledTotal = g_elisionDisabledTotal + 1
+    return false
+}
+fun noteBoundsElisionReason(reason: String, elided: Bool) r: Void {
+    var i = 0
+    while i < g_elisionReasonNames.length() {
+        if g_elisionReasonNames[i] == reason {
+            g_elisionReasonAccesses[i] = g_elisionReasonAccesses[i] + 1
+            if elided { g_elisionReasonElided[i] = g_elisionReasonElided[i] + 1 }
+            return
+        }
+        i = i + 1
+    }
+    if g_elisionReasonNames.length() >= boundsElisionReasonLimit() {
+        // The reason table is full: count the access without naming it, so a
+        // reason that does not fit never displaces one that does.
+        g_elisionOverflowAccesses = g_elisionOverflowAccesses + 1
+        if elided { g_elisionOverflowElided = g_elisionOverflowElided + 1 }
+        return
+    }
+    g_elisionReasonNames.push(reason)
+    g_elisionReasonAccesses.push(1)
+    var elidedCount = 0
+    if elided { elidedCount = 1 }
+    g_elisionReasonElided.push(elidedCount)
+}
+// Source identity of one access, in the same structural form the proof and
+// predicate tables match on: `array[index]`.
+fun formatBoundsElisionSiteKey(borrow array: ParserExpressionNode, borrow index: ParserExpressionNode) r: String {
+    let arrayKey = boundsExprKey(array, 0)
+    let indexKey = boundsExprKey(index, 0)
+    if arrayKey.length() + indexKey.length() > boundsElisionSiteKeyLimit() {
+        return "(site-key-too-long)"
+    }
+    return arrayKey + "[" + indexKey + "]"
+}
+// Why one access got the check it got, from the facts the lowering already
+// has: a raw pointer receiver, the caller's checks flag, whether the scoped
+// proof consumed the access, whether a loop snapshot supplied the length, and
+// the range predicate that came with it ("" when there is none). An empty
+// snapshot length is not a snapshot: the emitter compares against the length
+// it was given.
+fun boundsElisionDecisionReason(pointerIndex: Bool, checksEnabled: Int, proofConsumed: Bool,
+    snapshotApplied: Bool, predicate: String) r: String {
+    if pointerIndex { return "raw-pointer-index" }
+    if checksEnabled != 1 { return "caller-disabled-checks" }
+    if proofConsumed { return "canonical-zero-to-stable-length" }
+    if snapshotApplied {
+        if predicate == "true" { return "proven-range-predicate" }
+        if predicate != "" { return "hoisted-range-predicate" }
+        return "loop-snapshot-length"
+    }
+    return "runtime-length-check"
+}
+fun boundsElisionDecisionOutcome(pointerIndex: Bool, checksEnabled: Int, proofConsumed: Bool,
+    snapshotApplied: Bool, predicate: String) r: String {
+    let reason = boundsElisionDecisionReason(pointerIndex, checksEnabled, proofConsumed,
+        snapshotApplied, predicate)
+    if reason == "raw-pointer-index" { return "unchecked" }
+    if reason == "caller-disabled-checks" { return "disabled" }
+    if reason == "canonical-zero-to-stable-length" or reason == "proven-range-predicate" { return "elided" }
+    return "retained"
+}
+// Records an access the lowering decided on, so both index drivers and the
+// report agree on the classification.
+fun recordBoundsAccessDecision(borrow array: ParserExpressionNode, borrow index: ParserExpressionNode,
+    pointerIndex: Bool, checksEnabled: Int, proofConsumed: Bool,
+    snapshotApplied: Bool, predicate: String) r: Void {
+    if not g_elisionReportEnabled { return }
+    recordBoundsElisionAccess(array, index,
+        boundsElisionDecisionReason(pointerIndex, checksEnabled, proofConsumed, snapshotApplied, predicate),
+        boundsElisionDecisionOutcome(pointerIndex, checksEnabled, proofConsumed, snapshotApplied, predicate))
+}
+// Records an access whose check is decided elsewhere: a callee's operator
+// index, or a path that always keeps its own check. A no-op while recording is
+// off, so an ordinary build pays one flag test per access.
+fun recordBoundsElisionAccess(borrow array: ParserExpressionNode, borrow index: ParserExpressionNode,
+    reason: String, outcome: String) r: Void {
+    if not g_elisionReportEnabled { return }
+    g_elisionAccessTotal = g_elisionAccessTotal + 1
+    let elided = noteBoundsElisionOutcome(outcome)
+    noteBoundsElisionReason(reason, elided)
+    if g_elisionSiteTexts.length() >= boundsElisionSiteLimit() {
+        g_elisionSitesDropped = g_elisionSitesDropped + 1
+        return
+    }
+    g_elisionSiteTexts.push(formatBoundsElisionSiteKey(array, index))
+    g_elisionSiteReasons.push(reason)
+    g_elisionSiteOutcomes.push(outcome)
+}
+
+fun boundsElisionAccessTotal() r: Int { return g_elisionAccessTotal }
+fun boundsElisionElidedTotal() r: Int { return g_elisionElidedTotal }
+fun boundsElisionRetainedTotal() r: Int { return g_elisionRetainedTotal }
+fun boundsElisionDelegatedTotal() r: Int { return g_elisionDelegatedTotal }
+fun boundsElisionUncheckedTotal() r: Int { return g_elisionUncheckedTotal }
+fun boundsElisionDisabledTotal() r: Int { return g_elisionDisabledTotal }
+fun boundsElisionSitesDropped() r: Int { return g_elisionSitesDropped }
+fun boundsElisionSiteCount() r: Int { return g_elisionSiteTexts.length() }
+fun boundsElisionSiteText(index: Int) r: String {
+    if index < 0 or index >= g_elisionSiteTexts.length() { return "" }
+    return g_elisionSiteTexts[index]
+}
+fun boundsElisionSiteReason(index: Int) r: String {
+    if index < 0 or index >= g_elisionSiteReasons.length() { return "" }
+    return g_elisionSiteReasons[index]
+}
+fun boundsElisionSiteOutcome(index: Int) r: String {
+    if index < 0 or index >= g_elisionSiteOutcomes.length() { return "" }
+    return g_elisionSiteOutcomes[index]
+}
+fun boundsElisionReasonCount() r: Int { return g_elisionReasonNames.length() }
+fun boundsElisionReasonName(index: Int) r: String {
+    if index < 0 or index >= g_elisionReasonNames.length() { return "" }
+    return g_elisionReasonNames[index]
+}
+fun boundsElisionReasonAccesses(index: Int) r: Int {
+    if index < 0 or index >= g_elisionReasonAccesses.length() { return 0 }
+    return g_elisionReasonAccesses[index]
+}
+fun boundsElisionReasonElided(index: Int) r: Int {
+    if index < 0 or index >= g_elisionReasonElided.length() { return 0 }
+    return g_elisionReasonElided[index]
+}
+// Accesses of one named reason; 0 when the report never saw it.
+fun boundsElisionReasonAccessCount(reason: String) r: Int {
+    var i = 0
+    while i < g_elisionReasonNames.length() {
+        if g_elisionReasonNames[i] == reason { return g_elisionReasonAccesses[i] }
+        i = i + 1
+    }
+    return 0
+}
+fun boundsElisionReasonElidedCount(reason: String) r: Int {
+    var i = 0
+    while i < g_elisionReasonNames.length() {
+        if g_elisionReasonNames[i] == reason { return g_elisionReasonElided[i] }
+        i = i + 1
+    }
+    return 0
+}
+fun boundsElisionReasonOverflowAccesses() r: Int { return g_elisionOverflowAccesses }
+fun boundsElisionReasonOverflowElided() r: Int { return g_elisionOverflowElided }
+
+// Ready-to-print lines for a caller that owns the output format details.
+fun boundsElisionSiteLine(index: Int) r: String {
+    if index < 0 or index >= g_elisionSiteTexts.length() { return "" }
+    let outcome = g_elisionSiteOutcomes[index]
+    let reason = g_elisionSiteReasons[index]
+    let site = g_elisionSiteTexts[index]
+    return "bounds-access " + outcome + " " + reason + " " + site
+}
+fun boundsElisionReasonLine(index: Int) r: String {
+    if index < 0 or index >= g_elisionReasonNames.length() { return "" }
+    let name = g_elisionReasonNames[index]
+    let accesses = g_elisionReasonAccesses[index].toString()
+    let elided = g_elisionReasonElided[index].toString()
+    return "bounds-reason " + name + " accesses=" + accesses + " elided=" + elided
+}
+fun boundsElisionSummaryLine() r: String {
+    let accesses = g_elisionAccessTotal.toString()
+    let elided = g_elisionElidedTotal.toString()
+    let retained = g_elisionRetainedTotal.toString()
+    let delegated = g_elisionDelegatedTotal.toString()
+    let unchecked = g_elisionUncheckedTotal.toString()
+    let disabled = g_elisionDisabledTotal.toString()
+    let sites = g_elisionSiteTexts.length().toString()
+    let dropped = g_elisionSitesDropped.toString()
+    let unnamed = g_elisionOverflowAccesses.toString()
+    return "bounds-report accesses=" + accesses + " elided=" + elided +
+        " retained=" + retained + " delegated=" + delegated +
+        " unchecked=" + unchecked + " disabled=" + disabled +
+        " sites=" + sites + " dropped=" + dropped + " unnamed=" + unnamed
+}

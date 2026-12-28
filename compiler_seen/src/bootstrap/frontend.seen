@@ -311,6 +311,22 @@ fun functionHasDecorator(func: FunctionNode, decoratorName: String) r: Bool {
 fun isCapabilityDecoratorName(name: String) r: Bool {
     return name == "using" or name == "effect"
 }
+// The capability token vocabulary is closed: a declaration may only name a
+// token this table knows. An unknown spelling is a declaration error, never a
+// silent requirement that propagates to every caller.
+fun frontendIsKnownCapabilityToken(token: String) r: Bool {
+    if token == "FileToken" or token == "NetToken" or token == "ProcessToken" {
+        return true
+    }
+    if token == "EnvToken" or token == "DynLoadToken" or token == "AllToken" {
+        return true
+    }
+    return false
+}
+
+fun frontendCapabilityTokenVocabulary() r: String {
+    return "FileToken, NetToken, ProcessToken, EnvToken, DynLoadToken, AllToken"
+}
 
 fun functionHasCapabilityDecorator(func: FunctionNode) r: Bool {
     var i = 0
@@ -1615,6 +1631,8 @@ fun frontendFindCapabilityFunction(functions: Array<FunctionNode>, functionNames
     return functions[0]
 }
 
+// Propagated tokens only. An argument outside the closed vocabulary is
+// reported at its declaration and must not become a caller requirement.
 fun frontendGetFunctionCapabilities(func: FunctionNode) r: Array<String> {
     let caps = Array<String>()
     var di = 0
@@ -1623,13 +1641,53 @@ fun frontendGetFunctionCapabilities(func: FunctionNode) r: Array<String> {
         if isCapabilityDecoratorName(decorator.name) {
             var ai = 0
             while ai < decorator.arguments.length() {
-                caps.push(decorator.arguments[ai])
+                let token = decorator.arguments[ai]
+                if frontendIsKnownCapabilityToken(token) {
+                    caps.push(token)
+                }
                 ai = ai + 1
             }
         }
         di = di + 1
     }
     return caps
+}
+
+// One diagnostic per unknown argument, in declaration order: decorators in
+// source order, arguments in source order. Message, code and suggestion are
+// fixed strings so the diagnostic stays stable across runs and modules.
+fun frontendAddUnknownCapabilityToken(result: FrontendResult, fileLabel: String,
+    line: Int, functionName: String, token: String) r: Void {
+
+    var fullMessage = "Unknown capability token '" + token + "'"
+    if functionName.length() > 0 {
+        fullMessage = fullMessage + " on function '" + functionName + "'"
+    }
+    let suggestion = "Use one of: " + frontendCapabilityTokenVocabulary() + "."
+    let encoded = encodeDiagMessage(fullMessage, "E016", suggestion, "", 0)
+    result.addDiagnostic(frontendDiagnostic(fileLabel, line, 0, "error",
+        encoded))
+}
+
+fun frontendValidateCapabilityTokens(result: FrontendResult, fileLabel: String,
+    func: FunctionNode, funcName: String) r: Void {
+
+    var di = 0
+    while di < func.decorators.length() {
+        let decorator = func.decorators[di]
+        if isCapabilityDecoratorName(decorator.name) {
+            var ai = 0
+            while ai < decorator.arguments.length() {
+                let token = decorator.arguments[ai]
+                if not frontendIsKnownCapabilityToken(token) {
+                    frontendAddUnknownCapabilityToken(result, fileLabel, func.line,
+                        funcName, token)
+                }
+                ai = ai + 1
+            }
+        }
+        di = di + 1
+    }
 }
 
 fun frontendCapabilityIsFileRestricted(funcName: String) r: Bool {
@@ -1861,6 +1919,7 @@ fun addCapabilityDiagnostics(result: FrontendResult, fileLabel: String, program:
         let item = program.items[i]
         if item.itemType == "Function" {
             let func = item.function
+            frontendValidateCapabilityTokens(result, fileLabel, func, func.name)
             frontendCheckCapabilityBlock(result, fileLabel, functions, functionNames, func, func.name, func.body, func.line)
         }
         if item.itemType == "Class" {
@@ -1869,6 +1928,7 @@ fun addCapabilityDiagnostics(result: FrontendResult, fileLabel: String, program:
             while mi < cls.methods.length() {
                 let method = cls.methods[mi]
                 let methodName = cls.name + "." + method.name
+                frontendValidateCapabilityTokens(result, fileLabel, method, methodName)
                 frontendCheckCapabilityBlock(result, fileLabel, functions, functionNames, method, methodName, method.body, method.line)
                 mi = mi + 1
             }

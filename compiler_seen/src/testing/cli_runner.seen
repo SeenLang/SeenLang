@@ -4,6 +4,8 @@
 import io.file.{readText, writeTextAtomically, exists}
 import process.process.{runCommand, CommandResult, commandWasSuccessful}
 import core.operation_context.{OperationContext, OperationLimits}
+import crypto.sha256.{sha256}
+import str.string.{StringBuilder}
 import core.error.{AsciiString}
 import testing.categories.{TestPrimaryCategory, TestPlatformCategory}
 import seen_compiler.testing.discovery.{TestDiscoveryCandidate, discoverTestsChecked,
@@ -158,6 +160,236 @@ fun testCliReadExit(path: String) r: Int {
     return code
 }
 
+fun testCliDigestToken(value: String) r: String {
+    let res = sha256(value)
+    if res.isOk() { return res.intoOk() }
+    return ""
+}
+
+fun testCliFileDigest(path: String) r: String {
+    let result = runCommand("if command -v sha256sum >/dev/null 2>&1; then sha256sum -- " +
+        testCliShellQuote(path) + "; else shasum -a 256 -- " +
+        testCliShellQuote(path) + "; fi")
+    if not commandWasSuccessful(result) { return "" }
+    let output = result.output.trim()
+    let space = output.indexOf(" ", 0)
+    if space <= 0 { return "" }
+    return output.substring(0, space)
+}
+
+fun testCliCompilerIdentity(selfPath: String) r: String {
+    let digest = testCliFileDigest(selfPath)
+    if digest == "" { return "" }
+    return "seen-compiler|" + digest
+}
+
+fun testCliPathDir(path: String) r: String {
+    let slash = path.lastIndexOf("/")
+    if slash <= 0 { return "" }
+    return path.substring(0, slash)
+}
+
+fun testCliExtractImportModulePath(line: String) r: String {
+    let trimmed = line.trim()
+    if not trimmed.startsWith("import ") { return "" }
+    var rest = trimmed.substring(7, trimmed.length()).trim()
+    if rest == "" { return "" }
+    let brace = rest.indexOf(".{", 0)
+    if brace > 0 {
+        rest = rest.substring(0, brace)
+    } else {
+        let space = rest.indexOf(" ", 0)
+        if space > 0 { rest = rest.substring(0, space) }
+    }
+    return rest.trim().replace(".", "/")
+}
+
+fun testCliResolveImportRelative(root: String, currentRel: String, modPath: String) r: String {
+    if modPath == "" or modPath.contains("..") or modPath.startsWith("/") { return "" }
+    let currentDir = testCliPathDir(currentRel)
+    if currentDir != "" {
+        let localRel = currentDir + "/" + modPath + ".seen"
+        if exists(root + "/" + localRel) { return localRel }
+    }
+    let srcRel = "src/" + modPath + ".seen"
+    if exists(root + "/" + srcRel) { return srcRel }
+    var compilerMod = modPath
+    if compilerMod.startsWith("seen_compiler/") {
+        compilerMod = compilerMod.substring(14, compilerMod.length())
+    }
+    let compilerRel = "compiler_seen/src/" + compilerMod + ".seen"
+    if exists(root + "/" + compilerRel) { return compilerRel }
+    var stdMod = modPath
+    if stdMod.startsWith("seen_std/") {
+        stdMod = stdMod.substring(9, stdMod.length())
+    }
+    let stdRel = "seen_std/src/" + stdMod + ".seen"
+    if exists(root + "/" + stdRel) { return stdRel }
+    let directRel = modPath + ".seen"
+    if exists(root + "/" + directRel) { return directRel }
+    return ""
+}
+
+fun testCliAddUniqueSortedPath(paths: Array<String>, candidate: String) r: Void {
+    if candidate == "" or paths.contains(candidate) { return }
+    paths.push(candidate)
+    var index = paths.length() - 1
+    while index > 0 and testDiscoveryPathBefore(paths[index], paths[index - 1]) {
+        paths.swap(index - 1, index)
+        index = index - 1
+    }
+}
+
+fun testCliExtractScriptReferences(root: String, content: String,
+    paths: Array<String>) r: Void {
+    let prefixes = Array<String>()
+    prefixes.push("tests/")
+    prefixes.push("examples/")
+    prefixes.push("scripts/")
+    prefixes.push("skills/")
+    var p = 0
+    while p < prefixes.length() {
+        let prefix = prefixes[p]
+        var pos = content.indexOf(prefix, 0)
+        while pos >= 0 and paths.length() < 2048 {
+            var end = pos + prefix.length()
+            while end < content.length() {
+                let b = content.byteAt(end)
+                let ok = (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or
+                    (b >= 48 and b <= 57) or b == 45 or b == 46 or
+                    b == 47 or b == 95
+                if not ok { break }
+                end = end + 1
+            }
+            let rel = content.substring(pos, end)
+            if testCliSafeRelativePath(rel) and exists(root + "/" + rel) {
+                testCliAddUniqueSortedPath(paths, rel)
+            }
+            pos = content.indexOf(prefix, end)
+        }
+        p = p + 1
+    }
+}
+
+// Collect the exact transitive source/manifest inputs for a test unit without
+// requiring git or hashing unrelated files in the workspace.
+fun testCliCollectTransitiveInputs(root: String, relative: String) r: Array<String> {
+    let collected = Array<String>()
+    if exists(root + "/" + relative) {
+        testCliAddUniqueSortedPath(collected, relative)
+    }
+    if exists(root + "/Seen.toml") { testCliAddUniqueSortedPath(collected, "Seen.toml") }
+    if exists(root + "/Seen.lock") { testCliAddUniqueSortedPath(collected, "Seen.lock") }
+    if exists(root + "/seen_runtime/seen_runtime.h") {
+        testCliAddUniqueSortedPath(collected, "seen_runtime/seen_runtime.h")
+    }
+    if exists(root + "/seen_runtime/seen_runtime.c") {
+        testCliAddUniqueSortedPath(collected, "seen_runtime/seen_runtime.c")
+    }
+    if relative.endsWith(".seen") {
+        let queue = Array<String>()
+        queue.push(relative)
+        var cursor = 0
+        while cursor < queue.length() and collected.length() < 2048 {
+            let current = queue[cursor]
+            cursor = cursor + 1
+            let content = readText(root + "/" + current)
+            let lines = content.split("\n")
+            var li = 0
+            while li < lines.length() {
+                let modPath = testCliExtractImportModulePath(lines[li])
+                if modPath != "" {
+                    let depRel = testCliResolveImportRelative(root, current, modPath)
+                    if depRel != "" and not collected.contains(depRel) {
+                        testCliAddUniqueSortedPath(collected, depRel)
+                        queue.push(depRel)
+                    }
+                }
+                li = li + 1
+            }
+        }
+    } else if exists(root + "/" + relative) {
+        testCliExtractScriptReferences(root, readText(root + "/" + relative), collected)
+    }
+    return collected
+}
+
+fun testCliHashInputList(root: String, inputPaths: Array<String>) r: String {
+    if inputPaths.length() == 0 { return "" }
+    let sorted = Array<String>()
+    var i = 0
+    while i < inputPaths.length() {
+        testCliAddUniqueSortedPath(sorted, inputPaths[i])
+        i = i + 1
+    }
+    let manifest = StringBuilder.new()
+    manifest.append("seen-inputs-v2\n")
+    i = 0
+    while i < sorted.length() {
+        let rel = sorted[i]
+        let fullPath = if rel.startsWith("/") { rel } else { root + "/" + rel }
+        if not exists(fullPath) { return "" }
+        let content = readText(fullPath)
+        let fileDigest = testCliDigestToken(content)
+        if fileDigest == "" { return "" }
+        manifest.append(rel + "\t" + content.length().toString() + "\t" + fileDigest + "\n")
+        i = i + 1
+    }
+    return testCliDigestToken(manifest.toString())
+}
+
+fun testCliIncrementalKeyForInputs(root: String, selfPath: String, relative: String,
+    namespace: String, profile: String, flagsText: String,
+    inputPaths: Array<String>) r: String {
+    let compiler = testCliCompilerIdentity(selfPath)
+    let inputs = testCliHashInputList(root, inputPaths)
+    if compiler == "" or inputs == "" { return "" }
+    return testCliDigestToken("seen-incremental-v2\n" + namespace + "\n" +
+        relative + "\n" + profile + "\n" + flagsText + "\n" + compiler +
+        "\n" + inputs)
+}
+
+fun testCliIncrementalKey(root: String, selfPath: String, relative: String,
+    namespace: String, profile: String, flagsText: String) r: String {
+    let inputs = testCliCollectTransitiveInputs(root, relative)
+    return testCliIncrementalKeyForInputs(root, selfPath, relative, namespace,
+        profile, flagsText, inputs)
+}
+
+fun testCliIncrementalRecordPath(root: String, namespace: String,
+    key: String) r: String {
+    return root + "/.seen_cache/incremental/" + namespace + "/" + key +
+        ".record"
+}
+
+fun testCliIncrementalRead(path: String) r: Int {
+    if not exists(path) { return -1 }
+    let value = readText(path).trim()
+    if not value.startsWith("exit=") { return -1 }
+    let codeText = value.substring(5, value.length())
+    if codeText == "" { return -1 }
+    var index = 0
+    while index < codeText.length() {
+        let byte = codeText.byteAt(index)
+        if byte < 48 or byte > 57 { return -1 }
+        index = index + 1
+    }
+    let code = codeText.toInt()
+    if code < 0 or code > 255 { return -1 }
+    return code
+}
+
+fun testCliIncrementalWrite(path: String, code: Int) r: Bool {
+    let slash = path.lastIndexOf("/")
+    if slash < 1 { return false }
+    if not testCliEnsureDirectory(path.substring(0, slash)) { return false }
+    return writeTextAtomically(path, "exit=" + code.toString() + "\n")
+}
+
+fun testCliIncrementalPolicy(mode: String) r: Bool {
+    return mode == "reuse" or mode == "force" or mode == "off"
+}
+
 fun testCliExecute(root: String, selfPath: String, compilerSourceRoot: String,
     packageClientPath: String, relative: String, timeoutSeconds: Int,
     ordinal: Int, profile: String) r: Int {
@@ -310,7 +542,8 @@ fun runCanonicalTests(rootArgument: String, selfPath: String,
     compilerSourceRoot: String, packageClientPath: String,
     filter: String, profile: String, jobs: Int, timeoutSeconds: Int,
     includeIgnored: Bool, includeSlow: Bool, allowPrivileged: Bool,
-    reports: Array<String>, context: OperationContext) r: Int {
+    reports: Array<String>, incrementalMode: String,
+    context: OperationContext) r: Int {
     let resolved = runCommand("realpath -- " + testCliShellQuote(rootArgument))
     if not commandWasSuccessful(resolved) { println("Error: [test.001b.io] test root does not exist"); return 3 }
     let root = testCliTrimOutput(resolved.output)
@@ -371,15 +604,37 @@ fun runCanonicalTests(rootArgument: String, selfPath: String,
     let exitCodes = Array<Int>()
     var selectedIndex = 0
     var index = 0
+    let incrementalEnabled = testCliIncrementalPolicy(incrementalMode)
     while index < plan.entries.length() {
         let entry = plan.entries[index]
         if entry.selected {
-            let code = testCliExecute(root, absoluteSelfPath,
-                compilerSourceRoot, packageClientPath, entry.test.path,
-                timeoutSeconds, selectedIndex, profile)
+            var code = -1
+            let flagsText = "include-ignored=" + includeIgnored.toString() +
+                ";include-slow=" + includeSlow.toString() +
+                ";allow-privileged=" + allowPrivileged.toString()
+            let cacheKey = if incrementalEnabled and incrementalMode != "off" {
+                testCliIncrementalKey(root, absoluteSelfPath, entry.test.path,
+                    "test", profile, flagsText)
+            } else { "" }
+            let cachePath = if cacheKey == "" { "" } else {
+                testCliIncrementalRecordPath(root, "test", cacheKey)
+            }
+            if cachePath != "" and incrementalMode != "force" {
+                code = testCliIncrementalRead(cachePath)
+            }
             if code < 0 {
-                println("Error: [test.001b.io] test process boundary failed")
-                return 3
+                code = testCliExecute(root, absoluteSelfPath,
+                    compilerSourceRoot, packageClientPath, entry.test.path,
+                    timeoutSeconds, selectedIndex, profile)
+                if code < 0 {
+                    println("Error: [test.001b.io] test process boundary failed")
+                    return 3
+                }
+                if cachePath != "" and incrementalMode != "off" {
+                    // A cache write is an optimization; the test result
+                    // remains authoritative and is never replaced by it.
+                    testCliIncrementalWrite(cachePath, code)
+                }
             }
             exitCodes.push(code)
             selectedIndex = selectedIndex + 1

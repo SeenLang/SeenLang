@@ -23,6 +23,10 @@ import typechecker.ownership_rules.{ownershipDeclarationOperation, ownershipOper
 //       region-bound (E_REGION_DROP_TYPE): the region releases memory without
 //       running any code, so the drop body or the foreign destructor (closing
 //       a descriptor, freeing foreign memory, flushing) would never run.
+//       A @linear resource is rejected for the same reason: leaving the
+//       region destroys it without the exactly-once consumption the linear
+//       contract requires (ownership_checker.seen), so it must be created in
+//       an `outside { }` block or outside the region.
 //
 // Levels. A region block nested k deep has level k; the heap is level 0. A
 // value carries the level of the allocator that may hold memory it reaches.
@@ -533,6 +537,10 @@ fun regionTypeDropReason(ctx: RegionCheckContext, registry: SemanticDeclarationR
         if classNode.hasDecorator("c_resource") {
             return "it is a @c_resource type"
         }
+        if classNode.hasDecorator("linear") {
+            return "it is a @linear resource, which must be consumed " +
+                "exactly once and is never dropped implicitly"
+        }
         // R5: a user drop runs exactly once at region exit (reverse creation
         // order, before the region's memory is released), so such a type may
         // be created region-bound. Only foreign resources need an outside block.
@@ -542,6 +550,10 @@ fun regionTypeDropReason(ctx: RegionCheckContext, registry: SemanticDeclarationR
     if canonical == "" { return "" }
     if registry.hasDecorator(canonical, "c_resource") {
         return "it is a @c_resource type"
+    }
+    if registry.hasDecorator(canonical, "linear") {
+        return "it is a @linear resource, which must be consumed exactly " +
+            "once and is never dropped implicitly"
     }
     return ""
 }

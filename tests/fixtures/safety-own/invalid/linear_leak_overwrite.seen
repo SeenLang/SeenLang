@@ -1,0 +1,13 @@
+// EXPECT: E_LINEAR_LEAK
+// EXPECT-TEXT: 'ticket' is a @linear resource that is still live
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun main() r: Int {
+    var ticket = Ticket{id: 1}
+    ticket = Ticket{id: 2}
+    ticket.free()
+    return 0
+}

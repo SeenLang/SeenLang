@@ -1,0 +1,13 @@
+// EXPECT: E_LINEAR_ESCAPE
+// EXPECT-TEXT: 'ticket' is a @linear resource
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun main() r: Int {
+    let ticket = Ticket{id: 7}
+    let items = Array<Ticket>()
+    items.push(ticket)
+    return items.length()
+}

@@ -8,6 +8,7 @@ import codegen.ir_codegen_module_state.{findModuleConstantWithModuleStateImpl, g
 import simd.ir_types.{seen_string_release_owned}
 import codegen.ir_call_runtime_plan.{isMathRuntimeCallPlanImpl}
 import typechecker.ownership_rules.{disjointCopyExpression}
+import codegen.ir_string_collect.{isSeenStaticArrayTypeImpl, parseSeenStaticArrayLengthImpl}
 
 class BoundsProofPlan {
     var arrayName: String
@@ -627,4 +628,54 @@ fun planLoopArraySnapshot(borrow statement: StatementNode, names: Array<String>,
         planLoopRangePredicates(statement, plan, scan, names, types, active)
     }
     return plan
+}
+
+// Conservative constant-index proof for fixed-length array types (`T[N]`).
+// Pure with respect to codegen: returns "static-length-in-range" only when
+// typeName is a non-nullable T[N] with N > 0 and index is a non-negative
+// decimal Int literal strictly less than N. Anything else (variables, shifted
+// arithmetic, negative literals, nullable T[N]?, dynamic Array<T>) returns a
+// non-eliding reason and retains runtime checks.
+fun proveStaticArrayConstantIndex(typeName: String,
+    borrow index: ParserExpressionNode) r: String {
+    if not isSeenStaticArrayTypeImpl(typeName) { return "not-static-array" }
+    let staticLength = parseSeenStaticArrayLengthImpl(typeName)
+    if staticLength <= 0 { return "invalid-static-length" }
+    if index.kind != "Literal" or index.literalType != "Int" {
+        return "non-constant-index"
+    }
+    let lit = index.literalValue
+    if lit == "" { return "non-constant-index" }
+    if lit.byteAt(0) == 45 {
+        if lit.length() == 1 { return "non-constant-index" }
+        var negIdx = 1
+        while negIdx < lit.length() {
+            let negCh = lit.byteAt(negIdx)
+            if negCh < 48 or negCh > 57 { return "non-constant-index" }
+            negIdx = negIdx + 1
+        }
+        return "out-of-range-constant-index"
+    }
+    var value = 0
+    var i = 0
+    var overflowed = false
+    while i < lit.length() {
+        let ch = lit.byteAt(i)
+        if ch < 48 or ch > 57 { return "non-constant-index" }
+        if not overflowed {
+            let digit = ch - 48
+            if value > (staticLength - 1) / 10 {
+                overflowed = true
+            } else {
+                let nextValue = value * 10 + digit
+                if nextValue >= staticLength { overflowed = true }
+                value = nextValue
+            }
+        }
+        i = i + 1
+    }
+    if overflowed or value < 0 or value >= staticLength {
+        return "out-of-range-constant-index"
+    }
+    return "static-length-in-range"
 }

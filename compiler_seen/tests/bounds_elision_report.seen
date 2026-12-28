@@ -1,0 +1,290 @@
+// Known-length static-array proof, unknown/shifted retention, and bounded
+// elision report contract tests.
+import parser.real_parser.{StatementNode, ParserExpressionNode}
+import codegen.ir_bounds_proof.{BoundsProofPlan, proveRangeArrayBounds, proveStaticArrayConstantIndex}
+import codegen.ir_bounds_proof_state.{
+    enterBoundsProof, leaveBoundsProof, consumeBoundsProof, boundsProofAccessCount,
+    boundsElisionSiteLimit, boundsElisionReasonLimit, boundsElisionSiteKeyLimit,
+    configureBoundsElisionReport, boundsElisionReportEnabled, resetBoundsElisionReport,
+    boundsElisionDecisionReason, boundsElisionDecisionOutcome,
+    recordBoundsAccessDecision, recordBoundsElisionAccess,
+    boundsElisionAccessTotal, boundsElisionElidedTotal, boundsElisionRetainedTotal,
+    boundsElisionDelegatedTotal, boundsElisionUncheckedTotal, boundsElisionDisabledTotal,
+    boundsElisionSitesDropped, boundsElisionSiteCount,
+    boundsElisionSiteText, boundsElisionSiteReason, boundsElisionSiteOutcome,
+    boundsElisionReasonCount, boundsElisionReasonName,
+    boundsElisionReasonAccesses, boundsElisionReasonElided,
+    boundsElisionReasonAccessCount, boundsElisionReasonElidedCount,
+    boundsElisionReasonOverflowAccesses, boundsElisionReasonOverflowElided,
+    boundsElisionSiteLine, boundsElisionReasonLine, boundsElisionSummaryLine
+}
+
+fun require(condition: Bool, label: String) r: Void {
+    if not condition {
+        println("FAIL: " + label)
+        abort("bounds elision report contract failed: " + label)
+    }
+}
+
+fun makeVar(name: String) r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "Variable"
+    node.variableName = name
+    node.literalValue = name
+    return node
+}
+
+fun makeIntLit(text: String) r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "Literal"
+    node.literalType = "Int"
+    node.literalValue = text
+    return node
+}
+
+fun makeShifted(varName: String, op: String, delta: String) r: ParserExpressionNode {
+    let node = ParserExpressionNode.new()
+    node.kind = "Binary"
+    node.operator = op
+    node.operands.push(makeVar(varName))
+    node.operands.push(makeIntLit(delta))
+    return node
+}
+
+// A variable whose identifier alone exceeds the stored site-key bound, so the
+// formatted key cannot fit and must be replaced by the sentinel.
+fun makeLongNameVar(extraChars: Int) r: ParserExpressionNode {
+    var name = "k"
+    var level = 0
+    while level < extraChars {
+        name = name + "k"
+        level = level + 1
+    }
+    return makeVar(name)
+}
+
+fun makeRangeLoop(arrayName: String, indexName: String, startText: String) r: StatementNode {
+    let lenCall = ParserExpressionNode.new()
+    lenCall.kind = "MethodCall"
+    lenCall.callee = "length"
+    lenCall.literalValue = arrayName
+    let rangeExpr = ParserExpressionNode.new()
+    rangeExpr.kind = "Range"
+    rangeExpr.operands.push(makeIntLit(startText))
+    rangeExpr.operands.push(lenCall)
+    let access = ParserExpressionNode.new()
+    access.kind = "IndexAccess"
+    access.operands.push(makeVar(arrayName))
+    access.operands.push(makeVar(indexName))
+    let add = ParserExpressionNode.new()
+    add.kind = "Binary"
+    add.operator = "+"
+    add.operands.push(makeVar("sum"))
+    add.operands.push(access)
+    let assign = ParserExpressionNode.new()
+    assign.kind = "Assignment"
+    assign.variableName = "sum"
+    assign.operands.push(add)
+    let bodyStmt = StatementNode.new()
+    bodyStmt.kind = "Expression"
+    bodyStmt.expression = assign
+    let loopStmt = StatementNode.new()
+    loopStmt.kind = "ForIn"
+    loopStmt.variableName = indexName
+    loopStmt.expression = rangeExpr
+    loopStmt.loopBody.statements.push(bodyStmt)
+    return loopStmt
+}
+
+fun testStaticArrayConstantProof() r: Void {
+    // Known-length in-range literals on T[N].
+    let lit0 = makeIntLit("0")
+    let lit3 = makeIntLit("3")
+    let lit15 = makeIntLit("15")
+    require(proveStaticArrayConstantIndex("Int[4]", lit0) == "static-length-in-range", "Int[4][0]")
+    require(proveStaticArrayConstantIndex("Int[4]", lit3) == "static-length-in-range", "Int[4][3]")
+    require(proveStaticArrayConstantIndex("UInt8[16]", lit15) == "static-length-in-range", "UInt8[16][15]")
+
+    // Out-of-range constant literals (upper edge, negative, huge overflow).
+    let lit4 = makeIntLit("4")
+    let litNeg = makeIntLit("-1")
+    let litHuge = makeIntLit("999999999999999999999999")
+    require(proveStaticArrayConstantIndex("Int[4]", lit4) == "out-of-range-constant-index", "Int[4][4]")
+    require(proveStaticArrayConstantIndex("Int[4]", litNeg) == "out-of-range-constant-index", "Int[4][-1]")
+    require(proveStaticArrayConstantIndex("Int[4]", litHuge) == "out-of-range-constant-index", "Int[4][huge]")
+
+    // Unknown and shifted index expressions must never elide.
+    let varIdx = makeVar("i")
+    let shiftedIdx = makeShifted("i", "-", "1")
+    require(proveStaticArrayConstantIndex("Int[4]", varIdx) == "non-constant-index", "Int[4][i]")
+    require(proveStaticArrayConstantIndex("Int[4]", shiftedIdx) == "non-constant-index", "Int[4][i-1]")
+
+    // Dynamic Array<T>, zero-length, and nullable T[N]? must not match.
+    require(proveStaticArrayConstantIndex("Array<Int>", lit0) == "not-static-array", "Array<Int>")
+    require(proveStaticArrayConstantIndex("Int[0]", lit0) == "not-static-array", "Int[0]")
+    require(proveStaticArrayConstantIndex("Int[4]?", lit0) == "not-static-array", "Int[4]?")
+
+    lit0.free(); lit3.free(); lit15.free(); lit4.free(); litNeg.free(); litHuge.free()
+    varIdx.free(); shiftedIdx.free()
+    println("PASS: static-length constant-index proof")
+}
+
+fun testReportDisabledByDefault() r: Void {
+    require(not boundsElisionReportEnabled(), "disabled by default")
+    resetBoundsElisionReport()
+    let arr = makeVar("data")
+    let idx = makeVar("i")
+    recordBoundsAccessDecision(arr, idx, false, 1, true, false, "")
+    recordBoundsElisionAccess(arr, idx, "operator-index-call", "delegated")
+    require(boundsElisionAccessTotal() == 0, "no-op while disabled")
+    require(boundsElisionSiteCount() == 0, "no sites while disabled")
+    require(boundsElisionReasonCount() == 0, "no reasons while disabled")
+    arr.free(); idx.free()
+    println("PASS: report disabled by default")
+}
+
+fun testKnownInRangeAndShiftedDecisions() r: Void {
+    configureBoundsElisionReport(true)
+    resetBoundsElisionReport()
+    require(boundsElisionReportEnabled(), "reset preserves enabled flag")
+
+    let names = ["data", "other", "i", "j", "sum"]
+    let types = ["Array<Int>", "Array<Int>", "Int", "Int", "Int"]
+    let dataVar = makeVar("data")
+    let otherVar = makeVar("other")
+    let iVar = makeVar("i")
+    let jVar = makeVar("j")
+    let shiftedVar = makeShifted("i", "-", "1")
+
+    // 1. Canonical known-length 0..data.length() loop elides data[i].
+    let canonLoop = makeRangeLoop("data", "i", "0")
+    let canonPlan = proveRangeArrayBounds(canonLoop, names, types, names.length())
+    require(canonPlan.reason == "canonical-zero-to-stable-length", "canonical plan")
+    let scope = enterBoundsProof(canonPlan)
+    let provedHit = consumeBoundsProof(dataVar, iVar)
+    require(provedHit, "data[i] consumed")
+    recordBoundsAccessDecision(dataVar, iVar, false, 1, provedHit, false, "")
+
+    // Unknown index j and different array other keep runtime checks.
+    let unknownHit = consumeBoundsProof(dataVar, jVar)
+    require(not unknownHit, "data[j] not consumed")
+    recordBoundsAccessDecision(dataVar, jVar, false, 1, unknownHit, false, "")
+
+    let otherHit = consumeBoundsProof(otherVar, iVar)
+    require(not otherHit, "other[i] not consumed")
+    recordBoundsAccessDecision(otherVar, iVar, false, 1, otherHit, false, "")
+
+    let shiftedHit = consumeBoundsProof(dataVar, shiftedVar)
+    require(not shiftedHit, "data[i-1] not consumed")
+    recordBoundsAccessDecision(dataVar, shiftedVar, false, 1, shiftedHit, false, "")
+    leaveBoundsProof(scope)
+
+    // 2. Shifted range 1..data.length() does not prove.
+    let shiftedLoop = makeRangeLoop("data", "i", "1")
+    let shiftedPlan = proveRangeArrayBounds(shiftedLoop, names, types, names.length())
+    require(shiftedPlan.reason == "noncanonical-range", "shifted range rejected")
+    shiftedPlan.free()
+
+    // 3. Snapshot / predicate / pointer / delegated / disabled / unknown-outcome paths.
+    recordBoundsAccessDecision(dataVar, iVar, false, 1, false, true, "true")
+    recordBoundsAccessDecision(dataVar, iVar, false, 1, false, true, "%pred1")
+    recordBoundsAccessDecision(dataVar, iVar, false, 1, false, true, "")
+    recordBoundsAccessDecision(dataVar, iVar, true, 1, false, false, "")
+    recordBoundsAccessDecision(dataVar, iVar, false, 0, false, false, "")
+    recordBoundsElisionAccess(dataVar, iVar, "operator-index-call", "delegated")
+    recordBoundsElisionAccess(dataVar, iVar, "structural-element-write", "retained")
+    recordBoundsElisionAccess(dataVar, iVar, "value-place-runtime-check", "retained")
+    recordBoundsElisionAccess(dataVar, iVar, "bogus-reason", "not-a-real-outcome")
+
+    // Verify totals and per-reason breakdown.
+    require(boundsElisionAccessTotal() == 13, "total accesses")
+    require(boundsElisionElidedTotal() == 2, "elided total")
+    require(boundsElisionRetainedTotal() == 7, "retained total")
+    require(boundsElisionDelegatedTotal() == 1, "delegated total")
+    require(boundsElisionUncheckedTotal() == 1, "unchecked total")
+    require(boundsElisionDisabledTotal() == 2, "disabled total includes unknown outcome")
+    require(boundsElisionSitesDropped() == 0, "no dropped sites")
+    require(boundsElisionSiteCount() == 13, "site count")
+
+    require(boundsElisionReasonAccessCount("canonical-zero-to-stable-length") == 1, "canon accesses")
+    require(boundsElisionReasonElidedCount("canonical-zero-to-stable-length") == 1, "canon elided")
+    require(boundsElisionReasonAccessCount("proven-range-predicate") == 1, "proven pred accesses")
+    require(boundsElisionReasonElidedCount("proven-range-predicate") == 1, "proven pred elided")
+    require(boundsElisionReasonAccessCount("runtime-length-check") == 3, "runtime check accesses")
+    require(boundsElisionReasonElidedCount("runtime-length-check") == 0, "runtime check elided")
+    require(boundsElisionReasonAccessCount("hoisted-range-predicate") == 1, "hoisted pred accesses")
+    require(boundsElisionReasonElidedCount("hoisted-range-predicate") == 0, "hoisted pred elided")
+    require(boundsElisionReasonAccessCount("loop-snapshot-length") == 1, "snapshot accesses")
+    require(boundsElisionReasonAccessCount("raw-pointer-index") == 1, "pointer accesses")
+    require(boundsElisionReasonAccessCount("caller-disabled-checks") == 1, "disabled accesses")
+    require(boundsElisionReasonAccessCount("operator-index-call") == 1, "operator accesses")
+    require(boundsElisionReasonAccessCount("structural-element-write") == 1, "structural accesses")
+    require(boundsElisionReasonAccessCount("value-place-runtime-check") == 1, "value-place accesses")
+    require(boundsElisionReasonAccessCount("never-seen") == 0, "unseen reason")
+
+    // Verify site content and formatted lines.
+    require(boundsElisionSiteOutcome(0) == "elided", "site 0 outcome")
+    require(boundsElisionSiteReason(0) == "canonical-zero-to-stable-length", "site 0 reason")
+    require(boundsElisionSiteText(0).contains("data"), "site 0 text contains array")
+    require(boundsElisionSiteLine(0).startsWith("bounds-access elided canonical-zero-to-stable-length "), "site 0 line")
+    require(boundsElisionSiteLine(-1) == "", "oob site line low")
+    require(boundsElisionSiteLine(999) == "", "oob site line high")
+    require(boundsElisionReasonLine(0) == "bounds-reason canonical-zero-to-stable-length accesses=1 elided=1", "reason 0 line")
+    require(boundsElisionReasonLine(-1) == "", "oob reason line")
+    let summary = boundsElisionSummaryLine()
+    require(summary == "bounds-report accesses=13 elided=2 retained=7 delegated=1 unchecked=1 disabled=2 sites=13 dropped=0 unnamed=0",
+        "summary line")
+
+    canonLoop.free(); shiftedLoop.free()
+    dataVar.free(); otherVar.free(); iVar.free(); jVar.free(); shiftedVar.free()
+    println("PASS: known-length, unknown/shifted, and report content")
+}
+
+fun testBoundedTableLimits() r: Void {
+    configureBoundsElisionReport(true)
+    resetBoundsElisionReport()
+
+    let arr = makeVar("a")
+    let idx = makeVar("i")
+    let deepIdx = makeLongNameVar(boundsElisionSiteKeyLimit())
+
+    // Key-length bound: overly long site key is replaced with sentinel.
+    recordBoundsElisionAccess(arr, deepIdx, "runtime-length-check", "retained")
+    require(boundsElisionSiteText(0) == "(site-key-too-long)", "site key length cap")
+
+    // Site-table bound (256) and reason-table bound (32).
+    resetBoundsElisionReport()
+    let siteCap = boundsElisionSiteLimit()
+    let reasonCap = boundsElisionReasonLimit()
+    var n = 0
+    while n < siteCap + 4 {
+        let rIdx = n % (reasonCap + 3)
+        let reasonName = "reason-" + rIdx.toString()
+        recordBoundsElisionAccess(arr, idx, reasonName, "retained")
+        n = n + 1
+    }
+    require(boundsElisionAccessTotal() == siteCap + 4, "bounded total accesses")
+    require(boundsElisionSiteCount() == siteCap, "site table capped")
+    require(boundsElisionSitesDropped() == 4, "dropped sites counted")
+    require(boundsElisionReasonCount() == reasonCap, "reason table capped")
+    require(boundsElisionReasonOverflowAccesses() > 0, "overflow reasons counted")
+    require(boundsElisionReasonOverflowElided() == 0, "overflow elided zero")
+
+    resetBoundsElisionReport()
+    require(boundsElisionAccessTotal() == 0, "reset clears totals")
+    require(boundsElisionSiteCount() == 0, "reset clears sites")
+    require(boundsElisionReasonCount() == 0, "reset clears reasons")
+    configureBoundsElisionReport(false)
+
+    arr.free(); idx.free(); deepIdx.free()
+    println("PASS: bounded table limits")
+}
+
+fun main() r: Int {
+    testStaticArrayConstantProof()
+    testReportDisabledByDefault()
+    testKnownInRangeAndShiftedDecisions()
+    testBoundedTableLimits()
+    println("PASS: bounds elision report contract")
+    return 0
+}

@@ -1,0 +1,13 @@
+// EXPECT: E_LINEAR_ESCAPE
+// EXPECT-TEXT: is declared @linear and @c_resource
+@linear
+@c_resource("free")
+class BadTicket {
+    var id: Int
+}
+
+fun main() r: Int {
+    let t = BadTicket{id: 1}
+    t.free()
+    return 0
+}

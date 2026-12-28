@@ -1,0 +1,18 @@
+// expect: E_REGION_DROP_TYPE
+// A @linear resource has no implicit drop and must be consumed exactly once,
+// so it cannot be created region-bound (R5).
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun main() r: Int {
+    var id = 0
+    region {
+        let ticket = Ticket{id: 1}
+        id = ticket.id
+        ticket.free()
+    }
+    println(id.toString())
+    return 0
+}

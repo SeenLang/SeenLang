@@ -18452,6 +18452,47 @@ void seen_linkedlist_drop_values(void* llPtr, void (*drop_value)(int64_t)) {
     for (LLNode* cur = ll->head; cur; cur = cur->next) drop_value(cur->value);
 }
 
+static uint8_t g_seen_fuzz_bitmap[65536];
+static int g_seen_fuzz_atexit_registered = 0;
+
+static uint8_t seen_fuzz_hit_bucket(uint8_t hits) {
+    if (hits == 0u) return 0u;
+    if (hits == 1u) return 1u;
+    if (hits == 2u) return 2u;
+    if (hits == 3u) return 3u;
+    if (hits < 8u) return 4u;
+    if (hits < 16u) return 5u;
+    if (hits < 32u) return 6u;
+    if (hits < 128u) return 7u;
+    return 8u;
+}
+
+static void seen_fuzz_dump_bitmap_at_exit(void) {
+    const char *out_path = getenv("SEEN_FUZZ_MAP_OUT");
+    if (!out_path || !out_path[0]) return;
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) return;
+    for (uint32_t i = 0; i < 65536u; i++) {
+        uint8_t hits = g_seen_fuzz_bitmap[i];
+        if (hits != 0u) {
+            (void)fprintf(fp, "%u:%u\n", i, (unsigned)seen_fuzz_hit_bucket(hits));
+        }
+    }
+    (void)fclose(fp);
+}
+
+void seen_fuzz_record_edge(int64_t edge_id) {
+    if (!g_seen_fuzz_atexit_registered) {
+        g_seen_fuzz_atexit_registered = 1;
+        (void)atexit(seen_fuzz_dump_bitmap_at_exit);
+    }
+    uint32_t idx = (uint32_t)((uint64_t)edge_id & 65535u);
+    uint8_t v = g_seen_fuzz_bitmap[idx];
+    if (v != 255u) {
+        g_seen_fuzz_bitmap[idx] = (uint8_t)(v + 1u);
+    }
+}
+
 // Keep allocation notification macros private to this translation unit.
 #undef free
 #ifdef _WIN32

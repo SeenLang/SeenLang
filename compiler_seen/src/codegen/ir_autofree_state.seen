@@ -2,6 +2,7 @@ import codegen.ir_codegen_global_state.{boxOwnedValueAsDynState}
 import typechecker.type_ref.{typeRefWithNull}
 import codegen.ir_module_function_identity.{moduleTypeIsCopyImpl}
 import codegen.ir_drop_glue.{dropNicheOfPayload}
+import codegen.ir_drop_glue.{dropTypeIsLinear}
 import codegen.ir_drop_glue.{dropNoteLentResult}
 import codegen.ir_drop_glue.{dropResultIsLent}
 import codegen.ir_expr_type_driver.{invokedFunctionTypeState}
@@ -4198,6 +4199,7 @@ fun dropOwnsScopedClassInlineState(typeName: String) r: Bool {
 }
 fun dropBeginScopedClassLocalOverwriteState(output: StringBuilder,
     slot: String, typeName: String) r: String {
+    if dropTypeIsLinear(typeName) { return "" }
     let snapshot = dropBeginScopedClassOverwrite(output, typeName, slot)
     if snapshot != "" { return snapshot }
     // A ref slot has no local owner row, but refers to an initialized whole
@@ -4228,6 +4230,7 @@ fun dropOwnsInlineUserCleanupState(typeName: String) r: Bool {
 }
 fun dropBeginInlineLocalOverwriteState(output: StringBuilder,
     slot: String, typeName: String) r: String {
+    if dropTypeIsLinear(typeName) { return "" }
     return dropBeginInlineOverwrite(output, typeName, slot, slot, "")
 }
 fun dropReviveInlineLocalState(output: StringBuilder,
@@ -4250,6 +4253,9 @@ fun dropBeginOwnerOverwriteState(ctx: CodegenLoweringContext,
     if not dropGlueActive() { return "" }
     if dropOverwriteSuppressed() { return "" }
     let entry = dropFindOwnerBySlot(slotReg)
+    // A @linear owner is never destroyed by an overwrite (ownership_checker
+    // rejects a program that assigns over a live one).
+    if entry >= 0 and dropTypeIsLinear(dropOwnerType(entry)) { return "" }
     if entry < 0 {
         // `slot = other` through a written `ref` class parameter replaces
         // the caller's object: read it before the store.
@@ -4326,6 +4332,7 @@ fun dropBeginGlobalOwnerOverwriteState(ctx: CodegenLoweringContext,
     r: String {
 
     if not dropGlueActive() or dropOverwriteSuppressed() { return "" }
+    if dropTypeIsLinear(typeName) { return "" }
     if dropUsesMemberwiseCopyState(typeName) { return "" }
     dropBindCurrentModuleState()
     let kind = dropTypeKind(typeName)
@@ -4396,6 +4403,7 @@ fun dropBeginPlaceOverwriteState(ctx: CodegenLoweringContext,
         return ""
     }
     if dropKindOfTypeState(placeType) == 0 { return "" }
+    if dropTypeIsLinear(placeType) { return "" }
     if dropOwnsInlineDataState(placeType) and dropSamePlace(placeExpr, valueExpr) { return "" }
     dropEnsureGlueState(placeType)
     return lowerExpression(ctx, placeExpr)
@@ -4503,6 +4511,7 @@ fun dropBeginElementOverwriteState(ctx: CodegenLoweringContext,
     }
     let elementType = dropElementPlaceTypeState(ctx, placeExpr)
     if elementType == "" { return "" }
+    if dropTypeIsLinear(elementType) { return "" }
     dropEnsureGlueState(elementType)
     dropEnsureElementHelperState()
     let arrayReg = lowerExpression(ctx, placeExpr.operands[0])
@@ -5721,6 +5730,9 @@ fun dropDiscardedStatementValueState(ctx: CodegenLoweringContext,
     if not valueReg.startsWith("%") { return }
     let valueType = inferLoweredExpressionType(ctx, expr)
     if dropKindOfTypeState(valueType) == 0 { return }
+    // A @linear value has no implicit drop; the checker rejects a statement
+    // that produces one and discards it.
+    if dropTypeIsLinear(valueType) { return }
     if dropOwnsNullableViewHeaderState(ctx, expr) or dropInitializerShapeState(ctx, expr) != 1 {
         return
     }

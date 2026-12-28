@@ -1,8 +1,8 @@
 import bootstrap.derived_methods.{DerivedClass, derivedMethodsSource, derivedTraitNames}
 import typechecker.ownership_rules.{conventionRequiresConcreteBoundBodies}
 import codegen.debug_info_state.{beginDebugInfoModule}
-import codegen.source_coverage_state.{beginSourceCoverageModule, setBoundsSiteDebugAssertEnabled,
-    setBoundsSiteSourcePath}
+import codegen.source_coverage_state.{beginSourceCoverageModule, beginFuzzCoverageModule,
+    setBoundsSiteDebugAssertEnabled, setBoundsSiteSourcePath}
 import codegen.source_coverage_model.{SourceCoverageRegion, SourceCoverageFunction}
 import codegen.source_coverage_encoding.{coverageFilenames}
 import codegen.source_coverage_emit.{emitSourceCoverageRecords,
@@ -12,7 +12,11 @@ import crypto.md5.{MD5}
 import codegen.simd_report.{configureSimdReporting, emitCollectedSimdReports,
     emitSimdObservationUnavailable, emitSimdPolicyRecord}
 import codegen.ir_bounds_proof.{BoundsProofPlan, proveRangeArrayBounds}
-import codegen.ir_bounds_proof_state.{enterBoundsProof, consumeBoundsProof, leaveBoundsProof}
+import codegen.ir_bounds_proof_state.{enterBoundsProof, consumeBoundsProof, leaveBoundsProof,
+    configureBoundsElisionReport, resetBoundsElisionReport,
+    boundsElisionSiteCount, boundsElisionSiteLine,
+    boundsElisionReasonCount, boundsElisionReasonLine,
+    boundsElisionSummaryLine}
 // Bootstrap discovers direct imports before its curated module list.
 import simd.ir_types.{PortableVectorShape, SimdIrError}
 import simd.dispatch_plan.{portableSimdContractReport}
@@ -59,7 +63,10 @@ Frozen bootstrap compilers only discover imports directly reachable from this
 entry module. Keep these bridge imports here until every supported bootstrap
 already contains the corresponding modules in its curated module list.
 ///
-import lsp.formatter.{formatSeenDocumentEditsWithLanguageOptions}
+import lsp.formatter.{formatSeenDocumentEditsWithLanguageOptions,
+    formatSeenTextWithLanguageOptions, formatterIndentFromToml,
+    formatterLineWidthFromToml, formatterTrailingCommaFromToml,
+    formatterSortImportsFromToml}
 import json.float_format.{formatJsonFloat}
 import math.math.{copysign}
 import typechecker.type_ref.{parseTypeRef as _seedParseTypeRef}
@@ -556,7 +563,10 @@ import codegen.ir_type_header_registry.{applyTypeHeaderStructLineReg}
 import codegen.ir_type_header.{emitBuiltinTypeHeaderImpl}
 import tools.translator.{translateSource}
 import tools.cli_args.{CliArguments, parseCliArguments}
-import seen_compiler.testing.cli_runner.{runCanonicalTests, testCliOperationContext}
+import seen_compiler.testing.cli_runner.{runCanonicalTests, testCliOperationContext,
+    testCliIncrementalKey, testCliIncrementalKeyForInputs,
+    testCliIncrementalRecordPath, testCliIncrementalRead,
+    testCliIncrementalWrite}
 import seen_compiler.testing.migration.{TestMigrationEntry as _seedTestMigrationEntry,
     TestMigrationPlan as _seedTestMigrationPlan,
     TestMigrationOutcome as _seedTestMigrationOutcome}
@@ -1125,6 +1135,7 @@ fun buildCacheSignature(profile: String, language: String, targetCpu: String, si
     signature = signature + "|sanitize=" + sanitizePolicy
     signature = signature + "|debug=" + g_debugInfoCli.toString()
     signature = signature + "|coverage=" + g_coverageCli.toString()
+    signature = signature + "|fuzzCov=" + g_fuzzInstrumentCli.toString()
     signature = signature + "|pgo=" + pgoMode
     if pgoMode == "use" {
         signature = signature + "|pgoProfile=" +
@@ -1349,6 +1360,7 @@ fun clearCache() r: Void {
     let result: CommandResult = runCommand("rm -rf .seen_cache/*")
 }
 
+extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_time_system_nanos() r: Int64
 
 // Epoch milliseconds for build traces. Read in-process: spawning `date`
@@ -2938,7 +2950,7 @@ fun removePathIfExists(path: String) r: Void {
 }
 
 fun packageClientExpectedVersion() r: String {
-    return "0.25.1"
+    return "0.26.0"
 }
 
 fun packageCompatibilityExpectedInputs() r: CompatibilityReleaseInputs {
@@ -17350,6 +17362,9 @@ var g_O2Mode = 0
 // CLI flags for safety checks (Int, not Bool -- Stage1 limitation)
 var g_panicOnOverflowCli = 0
 var g_boundsCheckCli = 0
+var g_reportElisionCli = 0
+var g_fuzzInstrumentCli = 0
+var g_pgoLinkOverride: String = ""
 var g_simdReportFullCli = false
 var g_warnUnusedResultCli = 0
 // Emit GLSL flag for debugging shader generation
@@ -18601,7 +18616,9 @@ fun compileLinkPhase(
     if sanitizerClangFlags != "" {
         linkCmd = linkCmd + sanitizerClangFlags + " "
     }
-    if pgoClangFlags != "" {
+    if pgoMode == "generate" and g_pgoLinkOverride != "" {
+        linkCmd = linkCmd + " " + g_pgoLinkOverride + " "
+    } else if pgoClangFlags != "" {
         linkCmd = linkCmd + pgoClangFlags + " "
     }
     var oi = 0
@@ -19448,6 +19465,11 @@ fun compilePass2IrGenPhase(
             }
             let codegenStartTime = getTraceTimeSeconds()
             beginSourceCoverageModule(path, g_coverageCli == 1)
+            beginFuzzCoverageModule(path, g_fuzzInstrumentCli == 1)
+            if g_reportElisionCli == 1 {
+                resetBoundsElisionReport()
+                configureBoundsElisionReport(true)
+            }
             beginDebugInfoModule(path, getOrDefault("PWD", "."), g_debugInfoCli == 1)
             prepareCompilerModuleFunctionIdentity(resolvedInput, path)
             // Lowering's declaration registry is populated even when the
@@ -19460,6 +19482,12 @@ fun compilePass2IrGenPhase(
                 generator.generateSingleToFileWithInitializationIndex(
                     frontend.program, moduleIndex,
                     globalInitializationRanks[moduleIndex], llFile)
+            if g_reportElisionCli == 1 {
+                writeBoundsElisionModuleReport(
+                    moduleTempPathInt(compileTempDir, moduleIndex, ".elision.txt"),
+                    path)
+                configureBoundsElisionReport(false)
+            }
             let codegenEndTime = getTraceTimeSeconds()
             if g_compilerVerbose == 1 {
                 println("    [" + moduleIndex.toString() + "] Codegen done in " + (codegenEndTime - codegenStartTime).toString() + "s")
@@ -19535,6 +19563,11 @@ fun compilePass2IrGenPhase(
                         writeText(statusFile, "codegen_start\n" + path)
                     }
                     beginSourceCoverageModule(path, g_coverageCli == 1)
+                    beginFuzzCoverageModule(path, g_fuzzInstrumentCli == 1)
+                    if g_reportElisionCli == 1 {
+                        resetBoundsElisionReport()
+                        configureBoundsElisionReport(true)
+                    }
                     beginDebugInfoModule(path, getOrDefault("PWD", "."), g_debugInfoCli == 1)
                     prepareCompilerModuleFunctionIdentity(resolvedInput, path)
                     installModuleFreeFunctionBindingsImpl(genericAggregateRegistryImpl())
@@ -19545,6 +19578,11 @@ fun compilePass2IrGenPhase(
                         generator.generateSingleToFileWithInitializationIndex(
                             frontend.program, moduleIndex,
                             globalInitializationRanks[moduleIndex], llFile)
+                    if g_reportElisionCli == 1 {
+                        writeBoundsElisionModuleReport(
+                            moduleTempPathInt(compileTempDir, moduleIndex, ".elision.txt"),
+                            path)
+                    }
                     if g_generatedTestMainMode == 0 {
                         writeText(statusFile, "codegen_done\n" + path)
                     }
@@ -20476,7 +20514,7 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
     if g_stopAfterIr == 1 { moduleCacheEnabled = false }
     // A report describes this invocation's optimizer decisions. Reusing a
     // cached object would make selected/rejected loop evidence unavailable.
-    if simdReport { moduleCacheEnabled = false }
+    if simdReport or g_reportElisionCli == 1 { moduleCacheEnabled = false }
     if g_releaseMode and g_ltoMode == "full" {
         // Full LTO needs every raw IR input to prove a complete merge.
         moduleCacheEnabled = false
@@ -20514,6 +20552,20 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         targetClangArgs = buildTargetClangArgs(effectiveTarget)
         targetClangDriver = buildTargetClangDriver(effectiveTarget)
         targetRuntimeFlags = buildTargetRuntimeCompileFlags(effectiveTarget)
+    }
+    g_pgoLinkOverride = ""
+    if pgoMode == "generate" and normalizedCrossTarget == "" and g_stopAfterIr == 0 {
+        let pgoProbe = resolveLinuxPgoProfileRuntime(targetClangDriver)
+        if pgoProbe.startsWith("MISSING:") {
+            let resDir = pgoProbe.substring(8, pgoProbe.length())
+            println("Error: [core.rel.003.pgo_runtime] missing compiler-rt profile runtime (libclang_rt.profile.a) under '" + resDir + "'; install compiler-rt / libclang-rt-<major>-dev matching clang")
+            return 1
+        }
+        if pgoProbe.startsWith("ARCHIVE:") {
+            let archivePath = pgoProbe.substring(8, pgoProbe.length())
+            g_pgoLinkOverride = "-Wl,-u,__llvm_profile_runtime " +
+                mainCompilerShellQuote(archivePath)
+        }
     }
     let llvmOptTool = resolveLlvmTool("opt")
     let llvmLlcTool = resolveLlvmTool("llc")
@@ -20832,6 +20884,19 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         }
     }
 
+    if g_reportElisionCli == 1 {
+        var elisionIdx = 0
+        while elisionIdx < uncachedIdxStrs.length() {
+            let elisionPath = moduleTempPath(compileTempDir,
+                uncachedIdxStrs[elisionIdx], ".elision.txt")
+            if exists(elisionPath) {
+                let text = readText(elisionPath)
+                if text != "" { print(text) }
+            }
+            elisionIdx = elisionIdx + 1
+        }
+    }
+
     if g_generatedTestMainMode == 0 {
         if cachedCount > 0 {
             println("  [Pass 2] Complete (" + cachedCount.toString() + "/" + modulePaths.length().toString() + " cached)")
@@ -20935,6 +21000,128 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
 
 fun checkCommand(inputFile: String) r: Int {
     return checkCommandWithProfile(inputFile, "default", "en")
+}
+
+fun writeBoundsElisionModuleReport(reportPath: String, modulePath: String) r: Void {
+    let out = StringBuilder.new()
+    out.append("bounds-module " + modulePath + "\n")
+    out.append(boundsElisionSummaryLine() + "\n")
+    var r = 0
+    while r < boundsElisionReasonCount() {
+        out.append(boundsElisionReasonLine(r) + "\n")
+        r = r + 1
+    }
+    var s = 0
+    while s < boundsElisionSiteCount() {
+        out.append(boundsElisionSiteLine(s) + "\n")
+        s = s + 1
+    }
+    let _ = writeTextAtomically(reportPath, out.toString())
+}
+
+// Verify or locate libclang_rt.profile for Linux PGO generation. Some distros
+// ship the archive under <resource-dir>/lib/linux/libclang_rt.profile-x86_64.a
+// while clang's default driver lookup expects <resource-dir>/lib/<triple>/libclang_rt.profile.a.
+fun resolveLinuxPgoProfileRuntime(clangDriver: String) r: String {
+    let q = mainCompilerShellQuote(clangDriver)
+    let script = "p=$(" + q + " --print-file-name=libclang_rt.profile.a 2>/dev/null || true); " +
+        "if [ -n \"$p\" ] && [ -r \"$p\" ]; then printf 'DEFAULT\\n'; exit 0; fi; " +
+        "res=$(" + q + " -print-resource-dir 2>/dev/null || true); " +
+        "for c in \"$res/lib/linux/libclang_rt.profile-x86_64.a\" " +
+        "\"$res/lib/x86_64-pc-linux-gnu/libclang_rt.profile.a\" " +
+        "\"$res/lib/x86_64-unknown-linux-gnu/libclang_rt.profile.a\" " +
+        "\"$res/lib/x86_64-linux-gnu/libclang_rt.profile.a\"; do " +
+        "if [ -r \"$c\" ]; then printf 'ARCHIVE:%s\\n' \"$c\"; exit 0; fi; done; " +
+        "printf 'MISSING:%s\\n' \"$res\""
+    let probed = runCommand(script)
+    if not commandWasSuccessful(probed) { return "DEFAULT" }
+    let line = probed.output.trim()
+    if line == "" { return "DEFAULT" }
+    return line
+}
+
+fun checkIncrementalRelativePath(path: String, projectRoot: String) r: String {
+    var resolved = resolveRealInputPath(path)
+    if resolved == "" { resolved = path }
+    if resolved.startsWith(projectRoot + "/") {
+        return resolved.substring(projectRoot.length() + 1, resolved.length())
+    }
+    if not resolved.startsWith("/") { return resolved }
+    return resolved
+}
+
+fun checkCommandWithIncremental(inputFile: String, profile: String,
+    language: String, incrementalMode: String) r: Int {
+    if incrementalMode != "reuse" and incrementalMode != "force" and
+        incrementalMode != "off" {
+        println("Error: [check.incremental.invalid] --incremental must be reuse, force, or off")
+        return 1
+    }
+    var resolvedInput = resolveRealInputPath(inputFile)
+    if resolvedInput == "" { resolvedInput = inputFile }
+    let manifest = findNearestSeenTomlForInput(resolvedInput)
+    var projectRoot = getSourceDir(manifest)
+    if projectRoot == "" { projectRoot = getSourceDir(resolvedInput) }
+    if projectRoot == "" { projectRoot = currentWorkingDir() }
+    projectRoot = resolveRealInputPath(projectRoot)
+    let inputRelative = checkIncrementalRelativePath(resolvedInput, projectRoot)
+    let cacheUsable = projectRoot != "" and inputRelative != "" and
+        incrementalMode != "off" and
+        g_explainConventions == 0 and g_writeConventions == 0
+    let lockPath = projectRoot + "/Seen.lock"
+    let lockExistedBefore = exists(lockPath)
+    let flagsText = "language=" + language + ";nofork=" + g_noFork.toString()
+    var cacheKey = ""
+    let inputPaths = Array<String>()
+    if cacheUsable and exists(resolvedInput) {
+        let incNativeUsers = Array<String>()
+        defer { incNativeUsers.free() }
+        let modPaths = collectModulePaths(resolvedInput, true, language, incNativeUsers)
+        if modPaths.length() > 0 {
+            var mi = 0
+            while mi < modPaths.length() {
+                inputPaths.push(modPaths[mi])
+                mi = mi + 1
+            }
+            if manifest != "" and exists(manifest) {
+                inputPaths.push(manifest)
+            }
+            if lockExistedBefore {
+                inputPaths.push(lockPath)
+            }
+            cacheKey = testCliIncrementalKeyForInputs(projectRoot,
+                __CurrentExecutablePath(), inputRelative, "check", profile,
+                flagsText, inputPaths)
+        }
+    }
+    let cachePath = if cacheKey == "" { "" } else {
+        testCliIncrementalRecordPath(projectRoot, "check", cacheKey)
+    }
+    if cachePath != "" and incrementalMode != "force" and
+        testCliIncrementalRead(cachePath) == 0 {
+        println("[OK] Check passed")
+        return 0
+    }
+    let status = checkCommandWithProfile(inputFile, profile, language)
+    if status == 0 and cacheUsable and inputPaths.length() > 0 and
+        incrementalMode != "off" {
+        var storePath = cachePath
+        // First-time checks may materialize Seen.lock; bind the stored record
+        // to the post-check state so the immediate next check hits the cache.
+        if not lockExistedBefore and exists(lockPath) {
+            inputPaths.push(lockPath)
+            let postKey = testCliIncrementalKeyForInputs(projectRoot,
+                __CurrentExecutablePath(), inputRelative, "check", profile,
+                flagsText, inputPaths)
+            if postKey != "" {
+                storePath = testCliIncrementalRecordPath(projectRoot, "check", postKey)
+            }
+        }
+        if storePath != "" {
+            testCliIncrementalWrite(storePath, 0)
+        }
+    }
+    return status
 }
 
 ///
@@ -21750,7 +21937,7 @@ fun runScriptCommand(inputFile: String, useAot: Bool, verbose: Bool,
 }
 
 fun seenCompilerVersion() r: String {
-    return "0.25.1"
+    return "0.26.0"
 }
 
 fun printVersion() r: Void {
@@ -21778,6 +21965,11 @@ fun printUsage() r: Void {
     println("       seen pkg <add|remove|fetch|update|tree|audit|pack|publish|yank|report> ...")
     println("       seen pkg prebuild [--target-cpu=<cpu>] [project-dir-or-manifest] [output-dir]")
     println("       seen lsp")
+    println("       seen guide [--list] [--topic <name>]")
+    println("       seen fmt <input.seen>... [--check] [--language <lang>] [--indent <n>] [--tabs]")
+    println("       seen lint <input.seen>... [--language <lang>] [--rules-only] [--max-findings <n>]")
+    println("       seen bench <input.seen> [--iterations <n>] [--warmup <n>] [--language <lang>] [--no-cache]")
+    println("       seen fuzz <input.seen> [--seed <n>] [--iterations <n>] [--max-bytes <n>] [--repro-dir <name>] [--language <lang>]")
     println("       seen --help | -h")
     println("       seen --version | -v")
     println("")
@@ -21793,6 +21985,7 @@ fun printUsage() r: Void {
     println("  --simd=<policy>          SIMD policy (auto, none, sse4.2, avx2, avx512)")
     println("  --simd-report            Show LLVM vectorization report (brief)")
     println("  --simd-report=full       Show detailed per-loop vectorization report")
+    println("  --report-elision         Print per-module bounds-check elision report")
     println("  --backend=<name>         Backend selection (llvm only in this binary)")
     println("  --backend <name>         Same as above")
     println("  --deterministic          Enable semantic checks and scalar SIMD for compile/run")
@@ -21840,13 +22033,13 @@ fun printCompileUsage() r: Void {
     println("         --backend <name>, --simd <policy>,")
     println("         --target <platform>, --no-cache, --verbose, --locked, --offline,")
     println("         --frozen, -g, --debug, --checked, --panic-on-overflow,")
-    println("         --coverage, --sanitize <policy>,")
+    println("         --coverage, --report-elision, --sanitize <policy>,")
     println("         --instrumentation-report <path>, -h, --help")
     return
 }
 
 fun printCheckUsage() r: Void {
-    println("Usage: seen check <input.seen> [--profile deterministic|--deterministic] [--language <lang>] [--explain-conventions] [--write-conventions] [--no-fork] [--locked|--offline|--frozen]")
+    println("Usage: seen check <input.seen> [--profile deterministic|--deterministic] [--language <lang>] [--explain-conventions] [--write-conventions] [--no-fork] [--incremental reuse|force|off] [--locked|--offline|--frozen]")
     return
 }
 
@@ -21900,6 +22093,7 @@ fun printLspUsage() r: Void {
 fun printTestUsage() r: Void {
     println("Usage: seen test <project> [--filter <text>] [--profile default|ci|coverage|sanitizer-undefined|sanitizer-thread] [--jobs 1] [--timeout <duration>]")
     println("       [--include-ignored] [--include-slow] [--allow-privileged]")
+    println("       [--incremental reuse|force|off]")
     println("       [--report json:<path>] [--report junit:<path>]")
     return
 }
@@ -21918,6 +22112,11 @@ fun printCommandUsage(command: String) r: Void {
     if command == "pkg" { printPkgUsage(); return }
     if command == "lsp" { printLspUsage(); return }
     if command == "test" { printTestUsage(); return }
+    if command == "guide" { printGuideUsage(); return }
+    if command == "fmt" or command == "format" { printFmtUsage(); return }
+    if command == "lint" { printLintUsage(); return }
+    if command == "bench" { printBenchUsage(); return }
+    if command == "fuzz" { printFuzzUsage(); return }
     printUsage()
     return
 }
@@ -22223,6 +22422,7 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--fast", "--fast")
     addCliOptionAlias(flags, flagNames, "--O2", "--O2")
     addCliOptionAlias(flags, flagNames, "--bounds-check", "--bounds-check")
+    addCliOptionAlias(flags, flagNames, "--report-elision", "--report-elision")
     addCliOptionAlias(flags, flagNames, "--panic-on-overflow", "--panic-on-overflow")
     addCliOptionAlias(flags, flagNames, "--checked", "--checked")
     addCliOptionAlias(flags, flagNames, "--warn-unused-result", "--warn-unused-result")
@@ -22289,6 +22489,7 @@ fun parseCheckCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(values, valueNames, "--profile", "--profile")
     addCliOptionAlias(values, valueNames, "--language", "--language")
     addCliOptionAlias(values, valueNames, "-l", "--language")
+    addCliOptionAlias(values, valueNames, "--incremental", "--incremental")
     return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
         Array<String>())
 }
@@ -22324,6 +22525,7 @@ fun parseTestCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(values, valueNames, "--jobs", "--jobs")
     addCliOptionAlias(values, valueNames, "--timeout", "--timeout")
     addCliOptionAlias(values, valueNames, "--report", "--report")
+    addCliOptionAlias(values, valueNames, "--incremental", "--incremental")
     let repeatable = Array<String>()
     repeatable.push("--report")
     return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
@@ -22552,8 +22754,8 @@ fun normalizedCliArgv(argv: Array<String>, parsed: CliArguments,
 }
 
 fun isUnsupportedSourceWrapperCommand(command: String) r: Bool {
-    return command == "build" or command == "init" or command == "fmt" or
-        command == "format" or command == "clean" or command == "determinism"
+    return command == "build" or command == "init" or command == "clean" or
+        command == "determinism"
 }
 
 fun unsupportedSourceWrapperCommand(command: String) r: Int {
@@ -22571,11 +22773,6 @@ fun unsupportedSourceWrapperCommand(command: String) r: Int {
     if command == "init" {
         println("Error: 'seen init' is not supported by the shipped compiler.")
         println("Create a Seen.toml and source files manually for now.")
-        return 1
-    }
-    if command == "fmt" or command == "format" {
-        println("Error: 'seen " + command + "' is not supported by the shipped compiler.")
-        println("Use editor/LSP formatting support where available.")
         return 1
     }
     if command == "clean" {
@@ -22653,7 +22850,1130 @@ fun extractTomlProjectLanguage(content: String) r: String {
 }
 
 ///
+=====================================================================
+Offline developer commands: guide, fmt, lint, bench, fuzz
+=====================================================================
+These commands are offline and dependency-free. They reuse the existing
+formatter, frontend diagnostics, compiler artifact root, and process
+primitives; no new module imports and no external tools are required.
+
+Exit codes are stable across all five commands:
+  0  success, or nothing to report
+  1  usage, input, or diagnostic failure
+  2  the command found something: fmt --check differences, lint findings,
+     a failing bench run, or a saved fuzz crash repro
+///
+
+var g_fuzzState: Int = 0
+
+// Uses the runtime monotonic clock so benchmark timings are immune to wall-clock
+// adjustments while requiring no external timing tools.
+fun benchClockNanos() r: Int { unsafe {
+    let nanos = seen_time_monotonic_nanos()
+    if nanos < (0 as Int64) { return 0 }
+    return (nanos) as Int
+} }
+
+fun parseBoundedCliInt(value: String, minimum: Int, maximum: Int) r: Int {
+    if value == "" { return -1 }
+    var parsed = 0
+    var index = 0
+    while index < value.length() {
+        let byte = value.byteAt(index)
+        if byte < 48 or byte > 57 { return -1 }
+        if parsed > 1000000 { return -1 }
+        parsed = parsed * 10 + (byte - 48)
+        index = index + 1
+    }
+    if parsed < minimum or parsed > maximum { return -1 }
+    return parsed
+}
+
+fun offlineResolveLanguage(parsed: CliArguments, path: String) r: String {
+    if parsed.hasOption("--language") {
+        return parsed.valueOr("--language", "en")
+    }
+    let manifest = readNearestSeenTomlForInput(path)
+    if manifest != "" {
+        let language = extractTomlProjectLanguage(manifest)
+        if language != "" { return language }
+    }
+    return "en"
+}
+
+///
+---------------------------------------------------------------------
+seen guide: embedded, versioned offline guide
+---------------------------------------------------------------------
+The guide text is embedded here and tracked verbatim in skills/seen/SKILL.md
+between the seen-guide markers. The first line carries the compiler version,
+so a version bump must update both copies.
+///
+
+fun guideTopicNames() r: Array<String> {
+    let names = Array<String>()
+    names.push("overview")
+    names.push("syntax")
+    names.push("commands")
+    names.push("projects")
+    names.push("memory")
+    names.push("capabilities")
+    names.push("determinism")
+    names.push("testing")
+    names.push("tools")
+    names.push("errors")
+    names.push("multilingual")
+    names.push("help")
+    return names
+}
+
+fun guideTopicLines(topic: String) r: Array<String> {
+    let lines = Array<String>()
+    if topic == "overview" {
+        lines.push("## overview")
+        lines.push("Seen is a self-hosted systems language with an LLVM backend, always-on")
+        lines.push("memory safety, Vale-style regions, and a compiler written in Seen.")
+        lines.push("The shipped entry point is the seen command. No GC, no exceptions, no")
+        lines.push("runtime reflection, and no macro language.")
+        return lines
+    }
+    if topic == "syntax" {
+        lines.push("## syntax")
+        lines.push("Functions use `fun name(a: Int) r: Int { return a }`. Bindings use `let`")
+        lines.push("(immutable) and `var` (mutable). Types use `class`, `enum`, `Result<T, E>`,")
+        lines.push("`Option<T>`, and nullable `T?` with `?` propagation and exhaustive `when`.")
+        lines.push("Compile-time synthesis uses `@derive(Clone, Eq, Hash, Debug, Json, Cli)`.")
+        lines.push("Fixed-length arrays spell `T[N]`; general dynamic collections use `Array<T>`.")
+        return lines
+    }
+    if topic == "commands" {
+        lines.push("## commands")
+        lines.push("seen compile <input.seen> [output]   build a binary or artifact")
+        lines.push("  --release, --target <triple>, --report-elision, --pgo-generate/--pgo-use")
+        lines.push("seen check <input.seen>              incremental frontend and type checks")
+        lines.push("seen run <input.seen>                compile and execute")
+        lines.push("seen test <project>                  incremental deterministic test runner")
+        lines.push("seen fmt <input.seen>...             format sources, verify with --check")
+        lines.push("seen lint <input.seen>...            report warnings and lint rules")
+        lines.push("seen bench <input.seen>              monotonic-clock repeated timing")
+        lines.push("seen fuzz <input.seen>               coverage-guided fuzzer with corpus")
+        lines.push("seen guide                           print this guide offline")
+        lines.push("seen lsp                             start the stdio language server")
+        lines.push("seen pkg <subcommand>                TUF-signed package client operations")
+        lines.push("Every command accepts -h and --help. Cross-targets include wasm32.")
+        return lines
+    }
+    if topic == "projects" {
+        lines.push("## projects")
+        lines.push("A project has a Seen.toml manifest and an optional Seen.lock. Sources use")
+        lines.push("the .seen extension. Dependencies are fetched into read-only .seen/views/")
+        lines.push("via `seen pkg fetch`. Compiler scratch and cache stay below .seen/ and")
+        lines.push(".seen_cache/.")
+        return lines
+    }
+    if topic == "memory" {
+        lines.push("## memory")
+        lines.push("Ownership is checked in every build. Parameters, receivers, and results are")
+        lines.push("borrow, ref, or own. Scoped `region { ... }` arenas bulk-free allocations;")
+        lines.push("opt-in `@linear` classes forbid implicit drop and require exactly-once")
+        lines.push("consumption on every exit path (E_LINEAR_LEAK / E_LINEAR_DOUBLE_CONSUME).")
+        lines.push("Bounds checks stay on; `seen compile --report-elision` audits proofs.")
+        lines.push("`seen check --explain-conventions` prints inferred parameter conventions.")
+        return lines
+    }
+    if topic == "capabilities" {
+        lines.push("## capabilities")
+        lines.push("Functions declare effects with `@using(FileToken, NetToken, ProcessToken,")
+        lines.push("EnvToken, DynLoadToken, AllToken)`. Tokens are validated against the closed")
+        lines.push("vocabulary (E016) and propagate across callers at compile time with zero")
+        lines.push("runtime cost; capability widening is always explicit.")
+        return lines
+    }
+    if topic == "determinism" {
+        lines.push("## determinism")
+        lines.push("Deterministic mode rejects nondeterministic facilities with core.004d")
+        lines.push("diagnostics. It requires SOURCE_DATE_EPOCH, SEEN_DETERMINISTIC_SEED, TZ=UTC,")
+        lines.push("and a C locale. Use ordered collections instead of HashMap iteration order.")
+        return lines
+    }
+    if topic == "testing" {
+        lines.push("## testing")
+        lines.push("seen test runs one worker at a time with transitive content-hash caching")
+        lines.push("(`--incremental reuse|force|off`), explicit per-test timeouts, and opt-ins")
+        lines.push("for ignored, slow, and privileged tests. Exit codes: 0 pass, 1 fail,")
+        lines.push("2 invalid selection, 3 infrastructure failure.")
+        return lines
+    }
+    if topic == "tools" {
+        lines.push("## tools")
+        lines.push("seen fmt --check exits 2 when a file needs formatting. seen lint exits 2")
+        lines.push("on findings (including W006 unreachable when arms). seen bench uses the")
+        lines.push("monotonic clock and exits 2 on run failure. seen fuzz instruments edge")
+        lines.push("coverage, grows --corpus-dir, saves crash repros, and exits 2 on crashes.")
+        return lines
+    }
+    if topic == "errors" {
+        lines.push("## errors")
+        lines.push("Common codes: E008 / E_WHEN_NOT_EXHAUSTIVE (missing match arms), W006")
+        lines.push("(unreachable when arm), E016 (unknown capability token), E_LINEAR_LEAK /")
+        lines.push("E_LINEAR_DOUBLE_CONSUME / E_LINEAR_ESCAPE (@linear contract), E_BORROW_*")
+        lines.push("and E_OWNERSHIP_* (move/borrow rules). Look up codes in docs/errors.md.")
+        return lines
+    }
+    if topic == "multilingual" {
+        lines.push("## multilingual")
+        lines.push("Seen supports keyword packs (`--language <lang>` or `language` in Seen.toml)")
+        lines.push("such as en, ar, es, ru, zh, ja, and fil, plus `seen translate --from --to`.")
+        lines.push("All language packs lower to the exact same AST, semantics, and LLVM IR.")
+        return lines
+    }
+    if topic == "help" {
+        lines.push("## help")
+        lines.push("Run seen --help for the command surface and seen --version for the compiler")
+        lines.push("version. Diagnostics carry stable codes; look them up in docs/errors.md.")
+        return lines
+    }
+    return lines
+}
+
+fun guideDocumentLines() r: Array<String> {
+    let lines = Array<String>()
+    lines.push("Seen guide " + seenCompilerVersion())
+    lines.push("")
+    let topics = guideTopicNames()
+    var index = 0
+    while index < topics.length() {
+        let body = guideTopicLines(topics[index])
+        var lineIndex = 0
+        while lineIndex < body.length() {
+            lines.push(body[lineIndex])
+            lineIndex = lineIndex + 1
+        }
+        lines.push("")
+        index = index + 1
+    }
+    return lines
+}
+
+fun guideTopicListText() r: String {
+    let names = guideTopicNames()
+    var text = ""
+    var index = 0
+    while index < names.length() {
+        if index > 0 { text = text + ", " }
+        text = text + names[index]
+        index = index + 1
+    }
+    return text
+}
+
+fun printGuideUsage() r: Void {
+    println("Usage: seen guide [--list] [--topic <name>]")
+    println("Prints the embedded offline guide. --list prints topic names;")
+    println("--topic <name> prints one topic.")
+    return
+}
+
+fun parseGuideCli(argv: Array<String>) r: CliArguments {
+    let flags = Array<String>()
+    let flagNames = Array<String>()
+    addCliOptionAlias(flags, flagNames, "--list", "--list")
+    let values = Array<String>()
+    let valueNames = Array<String>()
+    addCliOptionAlias(values, valueNames, "--topic", "--topic")
+    return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
+        Array<String>())
+}
+
+fun guideCommand(parsed: CliArguments) r: Int {
+    if parsed.hasOption("--list") and parsed.hasOption("--topic") {
+        println("Error: [guide.001.conflict] --list and --topic cannot be combined")
+        printGuideUsage()
+        return 1
+    }
+    if parsed.hasOption("--list") {
+        let topics = guideTopicNames()
+        var index = 0
+        while index < topics.length() {
+            println(topics[index])
+            index = index + 1
+        }
+        return 0
+    }
+    if parsed.hasOption("--topic") {
+        let topic = parsed.valueOr("--topic", "")
+        let body = guideTopicLines(topic)
+        if body.length() == 0 {
+            println("Error: [guide.002.unknown_topic] unknown guide topic '" + topic + "'")
+            println("Known topics: " + guideTopicListText())
+            return 1
+        }
+        var lineIndex = 0
+        while lineIndex < body.length() {
+            println(body[lineIndex])
+            lineIndex = lineIndex + 1
+        }
+        return 0
+    }
+    let lines = guideDocumentLines()
+    var index = 0
+    while index < lines.length() {
+        println(lines[index])
+        index = index + 1
+    }
+    return 0
+}
+
+///
+---------------------------------------------------------------------
+seen fmt: offline source formatting
+---------------------------------------------------------------------
+Reuses the language-server formatter so CLI and editor output agree. Files are
+only rewritten when the formatted text differs, and the rewrite is atomic.
+///
+
+fun printFmtUsage() r: Void {
+    println("Usage: seen fmt <input.seen>... [--check] [--language <lang>] [--indent <n>] [--tabs] [--line-width <n>] [--no-sort-imports] [--no-trailing-comma]")
+    println("Formats each file in place. --check never writes and exits 2 when a file")
+    println("needs formatting. Manifest [format] settings apply unless overridden.")
+    return
+}
+
+fun parseFmtCli(argv: Array<String>) r: CliArguments {
+    let flags = Array<String>()
+    let flagNames = Array<String>()
+    addCliOptionAlias(flags, flagNames, "--check", "--check")
+    addCliOptionAlias(flags, flagNames, "--tabs", "--tabs")
+    addCliOptionAlias(flags, flagNames, "--no-sort-imports", "--no-sort-imports")
+    addCliOptionAlias(flags, flagNames, "--no-trailing-comma", "--no-trailing-comma")
+    let values = Array<String>()
+    let valueNames = Array<String>()
+    addCliOptionAlias(values, valueNames, "--language", "--language")
+    addCliOptionAlias(values, valueNames, "-l", "--language")
+    addCliOptionAlias(values, valueNames, "--indent", "--indent")
+    addCliOptionAlias(values, valueNames, "--line-width", "--line-width")
+    return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
+        Array<String>())
+}
+
+fun fmtCommand(parsed: CliArguments) r: Int {
+    let checkOnly = parsed.hasOption("--check")
+    let insertSpaces = not parsed.hasOption("--tabs")
+    var indentOverride = 0
+    if parsed.hasOption("--indent") {
+        indentOverride = parseBoundedCliInt(parsed.valueOr("--indent", ""), 1, 16)
+        if indentOverride < 1 {
+            println("Error: [fmt.001.invalid] --indent must be an integer from 1 through 16")
+            printFmtUsage()
+            return 1
+        }
+    }
+    var lineWidthOverride = 0
+    if parsed.hasOption("--line-width") {
+        lineWidthOverride = parseBoundedCliInt(
+            parsed.valueOr("--line-width", ""), 20, 1000)
+        if lineWidthOverride < 1 {
+            println("Error: [fmt.001.invalid] --line-width must be an integer from 20 through 1000")
+            printFmtUsage()
+            return 1
+        }
+    }
+
+    var total = 0
+    var changed = 0
+    var failures = 0
+    var index = 0
+    while index < parsed.positionals.length() {
+        let path = parsed.positionals[index]
+        total = total + 1
+        let sourceResult = readTextChecked(path)
+        if not sourceResult.success {
+            println("Error: [fmt.002.unreadable] could not read '" + path + "'")
+            failures = failures + 1
+            index = index + 1
+            continue
+        }
+        let content = sourceResult.content
+        let language = offlineResolveLanguage(parsed, path)
+        if not validateCliLanguagePack(language) {
+            println("Error: [fmt.003.language] missing or incomplete language pack '" +
+                language + "'")
+            failures = failures + 1
+            index = index + 1
+            continue
+        }
+
+        var indentWidth = 4
+        var lineWidth = 100
+        var useTrailingComma = true
+        var useSortImports = true
+        let manifest = readNearestSeenTomlForInput(path)
+        if manifest != "" {
+            indentWidth = formatterIndentFromToml(manifest, 4)
+            lineWidth = formatterLineWidthFromToml(manifest, 100)
+            let manifestTrailing = formatterTrailingCommaFromToml(manifest)
+            if manifestTrailing == 0 { useTrailingComma = false }
+            if manifestTrailing == 1 { useTrailingComma = true }
+            let manifestSort = formatterSortImportsFromToml(manifest)
+            if manifestSort == 0 { useSortImports = false }
+            if manifestSort == 1 { useSortImports = true }
+        }
+        if indentOverride > 0 { indentWidth = indentOverride }
+        if lineWidthOverride > 0 { lineWidth = lineWidthOverride }
+        if parsed.hasOption("--no-sort-imports") { useSortImports = false }
+        if parsed.hasOption("--no-trailing-comma") { useTrailingComma = false }
+
+        let formatted = formatSeenTextWithLanguageOptions(content, indentWidth,
+            insertSpaces, useSortImports, language, lineWidth, useTrailingComma)
+        if formatted == content {
+            index = index + 1
+            continue
+        }
+        if checkOnly {
+            changed = changed + 1
+            println("would reformat " + path)
+            index = index + 1
+            continue
+        }
+        if not writeTextAtomically(path, formatted) {
+            println("Error: [fmt.004.write] could not write '" + path + "'")
+            failures = failures + 1
+            index = index + 1
+            continue
+        }
+        changed = changed + 1
+        println("formatted " + path)
+        index = index + 1
+    }
+
+    if checkOnly {
+        println("fmt: " + total.toString() + " file(s) checked, " +
+            changed.toString() + " need formatting")
+    } else {
+        println("fmt: " + total.toString() + " file(s) processed, " +
+            changed.toString() + " formatted")
+    }
+    if failures > 0 { return 1 }
+    if checkOnly and changed > 0 { return 2 }
+    return 0
+}
+
+///
+---------------------------------------------------------------------
+seen lint: frontend diagnostics plus stable textual rules
+---------------------------------------------------------------------
+Rule findings are reported as path:line:column with a stable lint code. The
+frontend pass reuses the same diagnostics printer as seen check.
+///
+
+fun printLintUsage() r: Void {
+    println("Usage: seen lint <input.seen>... [--language <lang>] [--rules-only] [--max-findings <n>]")
+    println("Reports frontend warnings and textual lint rules. Exits 2 when findings")
+    println("are reported. --rules-only skips the frontend pass.")
+    return
+}
+
+fun parseLintCli(argv: Array<String>) r: CliArguments {
+    let flags = Array<String>()
+    let flagNames = Array<String>()
+    addCliOptionAlias(flags, flagNames, "--rules-only", "--rules-only")
+    let values = Array<String>()
+    let valueNames = Array<String>()
+    addCliOptionAlias(values, valueNames, "--language", "--language")
+    addCliOptionAlias(values, valueNames, "-l", "--language")
+    addCliOptionAlias(values, valueNames, "--max-findings", "--max-findings")
+    return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
+        Array<String>())
+}
+
+fun lintTodoIndex(line: String) r: Int {
+    let markers = Array<String>()
+    markers.push("TODO")
+    markers.push("FIXME")
+    markers.push("XXX")
+    var best = -1
+    var index = 0
+    while index < markers.length() {
+        let found = line.indexOf(markers[index], 0)
+        if found >= 0 {
+            if best < 0 or found < best { best = found }
+        }
+        index = index + 1
+    }
+    return best
+}
+
+fun lintScanFile(content: String, maxFindings: Int, codes: Array<String>,
+    lines: Array<Int>, columns: Array<Int>, messages: Array<String>) r: Int {
+
+    var found = 0
+    let sourceLines = content.split("\n")
+    var lineIndex = 0
+    while lineIndex < sourceLines.length() {
+        let line = sourceLines[lineIndex]
+        let lineNumber = lineIndex + 1
+
+        var end = line.length()
+        while end > 0 {
+            let byte = line.byteAt(end - 1)
+            if byte != 32 and byte != 9 { break }
+            end = end - 1
+        }
+        if end < line.length() {
+            found = found + 1
+            if found <= maxFindings {
+                codes.push("lint.001.trailing-whitespace")
+                lines.push(lineNumber)
+                columns.push(end + 1)
+                messages.push("trailing whitespace")
+            }
+        }
+
+        var indent = 0
+        var tabColumn = 0
+        while indent < line.length() {
+            let byte = line.byteAt(indent)
+            if byte == 32 {
+                indent = indent + 1
+            } else {
+                if byte == 9 { tabColumn = indent + 1 }
+                break
+            }
+        }
+        if tabColumn > 0 {
+            found = found + 1
+            if found <= maxFindings {
+                codes.push("lint.002.tab-indent")
+                lines.push(lineNumber)
+                columns.push(tabColumn)
+                messages.push("tab character in indentation")
+            }
+        }
+
+        let markerIndex = lintTodoIndex(line)
+        if markerIndex >= 0 {
+            found = found + 1
+            if found <= maxFindings {
+                codes.push("lint.005.todo-marker")
+                lines.push(lineNumber)
+                columns.push(markerIndex + 1)
+                messages.push("unresolved marker comment")
+            }
+        }
+
+        lineIndex = lineIndex + 1
+    }
+
+    if content.length() > 0 and content.byteAt(content.length() - 1) != 10 {
+        found = found + 1
+        if found <= maxFindings {
+            codes.push("lint.003.missing-final-newline")
+            lines.push(sourceLines.length())
+            columns.push(sourceLines[sourceLines.length() - 1].length() + 1)
+            messages.push("file does not end with a newline")
+        }
+    }
+
+    var crlf = 0
+    var lfOnly = 0
+    var index = 0
+    while index < content.length() {
+        if content.byteAt(index) == 10 {
+            if index > 0 and content.byteAt(index - 1) == 13 {
+                crlf = crlf + 1
+            } else {
+                lfOnly = lfOnly + 1
+            }
+        }
+        index = index + 1
+    }
+    if crlf > 0 and lfOnly > 0 {
+        found = found + 1
+        if found <= maxFindings {
+            codes.push("lint.004.mixed-line-endings")
+            lines.push(1)
+            columns.push(1)
+            messages.push("mixed CRLF and LF line endings")
+        }
+    }
+
+    return found
+}
+
+fun lintCommand(parsed: CliArguments) r: Int {
+    var maxFindings = 100
+    if parsed.hasOption("--max-findings") {
+        maxFindings = parseBoundedCliInt(
+            parsed.valueOr("--max-findings", ""), 1, 1000)
+        if maxFindings < 1 {
+            println("Error: [lint.001.invalid] --max-findings must be an integer from 1 through 1000")
+            printLintUsage()
+            return 1
+        }
+    }
+    let rulesOnly = parsed.hasOption("--rules-only")
+    resetRealInputPathCache()
+
+    var totalFiles = 0
+    var totalFindings = 0
+    var failures = 0
+    var index = 0
+    while index < parsed.positionals.length() {
+        let path = parsed.positionals[index]
+        totalFiles = totalFiles + 1
+        let sourceResult = readTextChecked(path)
+        if not sourceResult.success {
+            println("Error: [lint.002.unreadable] could not read '" + path + "'")
+            failures = failures + 1
+            index = index + 1
+            continue
+        }
+        let content = sourceResult.content
+
+        let codes = Array<String>()
+        let lines = Array<Int>()
+        let columns = Array<Int>()
+        let messages = Array<String>()
+        let ruleFindings = lintScanFile(content, maxFindings, codes, lines,
+            columns, messages)
+        totalFindings = totalFindings + ruleFindings
+        var findingIndex = 0
+        while findingIndex < codes.length() {
+            println(path + ":" + lines[findingIndex].toString() + ":" +
+                columns[findingIndex].toString() + ": warning[" +
+                codes[findingIndex] + "]: " + messages[findingIndex])
+            findingIndex = findingIndex + 1
+        }
+        if ruleFindings > maxFindings {
+            println("lint: rule findings truncated at " +
+                maxFindings.toString())
+        }
+
+        if not rulesOnly {
+            let language = offlineResolveLanguage(parsed, path)
+            if not validateCliLanguagePack(language) {
+                println("Error: [lint.003.language] missing or incomplete language pack '" +
+                    language + "'")
+                failures = failures + 1
+            } else {
+                var resolvedPath = resolveRealInputPath(path)
+                if resolvedPath == "" { resolvedPath = path }
+                let frontend = runFrontendCompat(content, resolvedPath, language)
+                if not frontend.success {
+                    printFrontendDiagnostics(frontend)
+                    failures = failures + 1
+                } else {
+                    let diagnostics = frontend.getDiagnostics()
+                    var diagnosticIndex = 0
+                    while diagnosticIndex < diagnostics.length() {
+                        if diagnostics[diagnosticIndex].severity == "warning" {
+                            totalFindings = totalFindings + 1
+                        }
+                        diagnosticIndex = diagnosticIndex + 1
+                    }
+                    if frontend.hasWarnings() {
+                        printFrontendDiagnostics(frontend)
+                    }
+                }
+            }
+        }
+
+        index = index + 1
+    }
+
+    println("lint: " + totalFiles.toString() + " file(s), " +
+        totalFindings.toString() + " finding(s)")
+    if failures > 0 { return 1 }
+    if totalFindings > 0 { return 2 }
+    return 0
+}
+
+///
+---------------------------------------------------------------------
+seen bench: bounded timing of one program
+---------------------------------------------------------------------
+The program is compiled once into compiler scratch and executed a bounded
+number of times. Timings use the runtime system clock in nanoseconds.
+///
+
+fun printBenchUsage() r: Void {
+    println("Usage: seen bench <input.seen> [--iterations <n>] [--warmup <n>] [--language <lang>] [--no-cache]")
+    println("Compiles once into project scratch and times bounded repeated runs.")
+    println("Exits 2 when any run fails.")
+    return
+}
+
+fun parseBenchCli(argv: Array<String>) r: CliArguments {
+    let flags = Array<String>()
+    let flagNames = Array<String>()
+    addCliOptionAlias(flags, flagNames, "--no-cache", "--no-cache")
+    let values = Array<String>()
+    let valueNames = Array<String>()
+    addCliOptionAlias(values, valueNames, "--iterations", "--iterations")
+    addCliOptionAlias(values, valueNames, "--warmup", "--warmup")
+    addCliOptionAlias(values, valueNames, "--language", "--language")
+    addCliOptionAlias(values, valueNames, "-l", "--language")
+    return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
+        Array<String>())
+}
+
+fun benchSortSamples(samples: Array<Int>) r: Void {
+    var index = 1
+    while index < samples.length() {
+        let value = samples[index]
+        var position = index - 1
+        while position >= 0 and samples[position] > value {
+            samples[position + 1] = samples[position]
+            position = position - 1
+        }
+        samples[position + 1] = value
+        index = index + 1
+    }
+    return
+}
+
+fun benchCommand(parsed: CliArguments) r: Int {
+    var iterations = 5
+    if parsed.hasOption("--iterations") {
+        iterations = parseBoundedCliInt(parsed.valueOr("--iterations", ""), 1, 100)
+        if iterations < 1 {
+            println("Error: [bench.001.invalid] --iterations must be an integer from 1 through 100")
+            printBenchUsage()
+            return 1
+        }
+    }
+    var warmup = 1
+    if parsed.hasOption("--warmup") {
+        warmup = parseBoundedCliInt(parsed.valueOr("--warmup", ""), 0, 10)
+        if warmup < 0 {
+            println("Error: [bench.001.invalid] --warmup must be an integer from 0 through 10")
+            printBenchUsage()
+            return 1
+        }
+    }
+
+    let path = parsed.positionals[0]
+    let language = offlineResolveLanguage(parsed, path)
+    if not validateCliLanguagePack(language) {
+        println("Error: [bench.003.language] missing or incomplete language pack '" +
+            language + "'")
+        return 1
+    }
+    if not configureCompilerArtifactRoot(path) { return 1 }
+    let scratchDir = compilerArtifactPath("bench")
+    if scratchDir == "" or not ensureDirectory(scratchDir) {
+        println("Error: [bench.004.scratch] could not create the bench scratch directory")
+        return 1
+    }
+    let binary = scratchDir + "/bench-" + getPid().toString() + ".bin"
+
+    let useCache = not parsed.hasOption("--no-cache")
+    println("bench: compiling " + path)
+    let compileStatus = compileCommandWithAllOptions(path, binary, "default",
+        false, useCache, language, "", "auto", false, "", "", "", "", "")
+    if compileStatus != 0 {
+        println("Error: [bench.002.compile] compilation failed")
+        removePathIfExists(binary)
+        return 1
+    }
+
+    println("bench: iterations=" + iterations.toString() + " warmup=" +
+        warmup.toString())
+    var failures = 0
+    var warmIndex = 0
+    while warmIndex < warmup {
+        let warmStatus = runProgram(mainCompilerShellQuote(binary))
+        if warmStatus != 0 {
+            println("bench: warmup run " + (warmIndex + 1).toString() +
+                " exited with code " + warmStatus.toString())
+            failures = failures + 1
+        }
+        warmIndex = warmIndex + 1
+    }
+
+    let samples = Array<Int>()
+    var iteration = 0
+    while iteration < iterations {
+        let start = benchClockNanos()
+        let status = runProgram(mainCompilerShellQuote(binary))
+        let finish = benchClockNanos()
+        if status != 0 {
+            println("bench: run " + (iteration + 1).toString() +
+                " exited with code " + status.toString())
+            failures = failures + 1
+        } else {
+            var elapsed = finish - start
+            if elapsed < 0 { elapsed = 0 }
+            samples.push(elapsed)
+            println("bench: run " + (iteration + 1).toString() + ": " +
+                elapsed.toString() + " ns")
+        }
+        iteration = iteration + 1
+    }
+
+    if samples.length() > 0 {
+        benchSortSamples(samples)
+        let count = samples.length()
+        var total = 0
+        var sampleIndex = 0
+        while sampleIndex < count {
+            total = total + samples[sampleIndex]
+            sampleIndex = sampleIndex + 1
+        }
+        var median = samples[count / 2]
+        if count % 2 == 0 and count > 1 {
+            median = (samples[(count / 2) - 1] + samples[count / 2]) / 2
+        }
+        println("bench: min=" + samples[0].toString() + " ns")
+        println("bench: median=" + median.toString() + " ns")
+        println("bench: mean=" + (total / count).toString() + " ns")
+        println("bench: max=" + samples[count - 1].toString() + " ns")
+    } else {
+        println("bench: no successful runs")
+    }
+
+    removePathIfExists(binary)
+    if failures > 0 { return 2 }
+    return 0
+}
+
+///
+---------------------------------------------------------------------
+seen fuzz: coverage-guided, seeded, bounded fuzzing with corpus & repros
+---------------------------------------------------------------------
+Compiles the target Seen program once with built-in edge-coverage
+instrumentation (zero external profiler dependencies), seeds and grows
+a corpus directory when mutated inputs discover new edge/hit-count
+buckets, and saves crashing inputs to --repro-dir.
+///
+
+fun printFuzzUsage() r: Void {
+    println("Usage: seen fuzz <input.seen> [--seed <n>] [--iterations <n>] [--max-bytes <n>] [--corpus-dir <name>] [--repro-dir <name>] [--language <lang>] [--keep-scratch]")
+    println("Runs coverage-guided fuzzing on <input.seen>, grows the corpus dir on")
+    println("new edge coverage, and saves crash repros. Exits 2 on crashes.")
+    return
+}
+
+fun parseFuzzCli(argv: Array<String>) r: CliArguments {
+    let flags = Array<String>()
+    let flagNames = Array<String>()
+    addCliOptionAlias(flags, flagNames, "--keep-scratch", "--keep-scratch")
+    let values = Array<String>()
+    let valueNames = Array<String>()
+    addCliOptionAlias(values, valueNames, "--seed", "--seed")
+    addCliOptionAlias(values, valueNames, "--iterations", "--iterations")
+    addCliOptionAlias(values, valueNames, "--max-bytes", "--max-bytes")
+    addCliOptionAlias(values, valueNames, "--corpus-dir", "--corpus-dir")
+    addCliOptionAlias(values, valueNames, "--repro-dir", "--repro-dir")
+    addCliOptionAlias(values, valueNames, "--language", "--language")
+    addCliOptionAlias(values, valueNames, "-l", "--language")
+    return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
+        Array<String>())
+}
+
+fun fuzzNextState() r: Int {
+    g_fuzzState = (g_fuzzState * 1103515245 + 12345) % 2147483648
+    if g_fuzzState < 0 { g_fuzzState = 0 - g_fuzzState }
+    return g_fuzzState
+}
+
+fun fuzzRandomChar() r: String {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-/:. \n\t{}[]()!@#$%^&*+=,;?~"
+    var index = fuzzNextState() % alphabet.length()
+    if index < 0 { index = 0 - index }
+    return alphabet.substring(index, index + 1)
+}
+
+fun fuzzMutateInput(content: String, spliceWith: String, maxBytes: Int) r: String {
+    let length = content.length()
+    if length == 0 {
+        return fuzzRandomChar()
+    }
+    var operation = fuzzNextState() % 6
+    if operation < 0 { operation = 0 - operation }
+    var start = fuzzNextState() % length
+    if start < 0 { start = 0 - start }
+    var span = (fuzzNextState() % 8) + 1
+    if start + span > length { span = length - start }
+    if span < 1 { span = 1 }
+
+    var result = content
+    if operation == 0 {
+        // Replace one byte with a deterministic ASCII byte.
+        result = content.substring(0, start) + fuzzRandomChar() +
+            content.substring(start + 1, length)
+    } else if operation == 1 {
+        // Insert one byte at an arbitrary position (supports growing prefixes).
+        let insertAt = fuzzNextState() % (length + 1)
+        result = content.substring(0, insertAt) + fuzzRandomChar() +
+            content.substring(insertAt, length)
+    } else if operation == 2 {
+        // Delete a small span.
+        result = content.substring(0, start) +
+            content.substring(start + span, length)
+    } else if operation == 3 {
+        // Duplicate a small span.
+        let piece = content.substring(start, start + span)
+        result = content.substring(0, start + span) + piece +
+            content.substring(start + span, length)
+    } else if operation == 4 and spliceWith.length() > 0 {
+        // Splice prefix of current input with suffix of another corpus input.
+        var otherPos = fuzzNextState() % spliceWith.length()
+        if otherPos < 0 { otherPos = 0 - otherPos }
+        result = content.substring(0, start) +
+            spliceWith.substring(otherPos, spliceWith.length())
+    } else {
+        // Append one byte to explore deeper branch chains.
+        result = content + fuzzRandomChar()
+    }
+    if result.length() > maxBytes {
+        result = result.substring(0, maxBytes)
+    }
+    return result
+}
+
+fun fuzzAbsorbCoverageMap(mapPath: String, globalBuckets: Array<Int>) r: Int {
+    if not exists(mapPath) { return 0 }
+    let text = readText(mapPath)
+    if text == "" { return 0 }
+    let lines = text.split("\n")
+    var newCoverage = 0
+    var i = 0
+    while i < lines.length() {
+        let line = lines[i].trim()
+        let colon = line.indexOf(":", 0)
+        if colon > 0 and colon + 1 < line.length() {
+            let edge = line.substring(0, colon).toInt()
+            let bucket = line.substring(colon + 1, line.length()).toInt()
+            if edge >= 0 and edge < globalBuckets.length() and bucket >= 1 and bucket <= 8 {
+                let bit = 1 << bucket
+                if (globalBuckets[edge] & bit) == 0 {
+                    globalBuckets[edge] = globalBuckets[edge] | bit
+                    newCoverage = newCoverage + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    return newCoverage
+}
+
+fun fuzzCountCoveredEdges(globalBuckets: Array<Int>) r: Int {
+    var count = 0
+    var i = 0
+    while i < globalBuckets.length() {
+        if globalBuckets[i] != 0 { count = count + 1 }
+        i = i + 1
+    }
+    return count
+}
+
+fun fuzzLoadCorpusDir(corpusDir: String, maxBytes: Int, corpus: Array<String>) r: Void {
+    let listing = runCommand("ls -1 -- " + mainCompilerShellQuote(corpusDir) +
+        " 2>/dev/null | LC_ALL=C sort")
+    if not commandWasSuccessful(listing) { return }
+    let lines = listing.output.split("\n")
+    var i = 0
+    while i < lines.length() and corpus.length() < 256 {
+        let name = lines[i].trim()
+        if name != "" and not name.contains("/") {
+            let full = corpusDir + "/" + name
+            if exists(full) {
+                var data = readText(full)
+                if data.length() > maxBytes { data = data.substring(0, maxBytes) }
+                if not corpus.contains(data) { corpus.push(data) }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun fuzzCommand(parsed: CliArguments) r: Int {
+    var seed = 1
+    if parsed.hasOption("--seed") {
+        seed = parseBoundedCliInt(parsed.valueOr("--seed", ""), 1, 2147483647)
+        if seed < 1 {
+            println("Error: [fuzz.001.invalid] --seed must be an integer from 1 through 2147483647")
+            printFuzzUsage()
+            return 1
+        }
+    }
+    var iterations = 32
+    if parsed.hasOption("--iterations") {
+        iterations = parseBoundedCliInt(parsed.valueOr("--iterations", ""), 1, 10000)
+        if iterations < 1 {
+            println("Error: [fuzz.001.invalid] --iterations must be an integer from 1 through 10000")
+            printFuzzUsage()
+            return 1
+        }
+    }
+    var maxBytes = 4096
+    if parsed.hasOption("--max-bytes") {
+        maxBytes = parseBoundedCliInt(parsed.valueOr("--max-bytes", ""), 64, 65536)
+        if maxBytes < 1 {
+            println("Error: [fuzz.001.invalid] --max-bytes must be an integer from 64 through 65536")
+            printFuzzUsage()
+            return 1
+        }
+    }
+    var corpusName = "fuzz/corpus"
+    if parsed.hasOption("--corpus-dir") {
+        corpusName = parsed.valueOr("--corpus-dir", "")
+        if corpusName == "" or isAbsolutePath(corpusName) or
+            artifactPathHasUnsafeSegment(corpusName) or
+            corpusName == "fuzz/candidates" or
+            corpusName.startsWith("fuzz/candidates/") {
+
+            println("Error: [fuzz.001.invalid] --corpus-dir must be a safe relative path inside compiler scratch")
+            printFuzzUsage()
+            return 1
+        }
+    }
+    var reproName = "fuzz/repro"
+    if parsed.hasOption("--repro-dir") {
+        reproName = parsed.valueOr("--repro-dir", "")
+        if reproName == "" or isAbsolutePath(reproName) or
+            artifactPathHasUnsafeSegment(reproName) or
+            reproName == "fuzz/candidates" or
+            reproName.startsWith("fuzz/candidates/") {
+
+            println("Error: [fuzz.001.invalid] --repro-dir must be a safe relative path inside compiler scratch")
+            printFuzzUsage()
+            return 1
+        }
+    }
+
+    let path = parsed.positionals[0]
+    let sourceResult = readTextChecked(path)
+    if not sourceResult.success {
+        println("Error: [fuzz.002.unreadable] could not read '" + path + "'")
+        return 1
+    }
+    let language = offlineResolveLanguage(parsed, path)
+    if not validateCliLanguagePack(language) {
+        println("Error: [fuzz.003.language] missing or incomplete language pack '" +
+            language + "'")
+        return 1
+    }
+    if not configureCompilerArtifactRoot(path) { return 1 }
+    let candidateDir = compilerArtifactPath("fuzz/candidates")
+    let corpusDir = compilerArtifactPath(corpusName)
+    let reproDir = compilerArtifactPath(reproName)
+    if candidateDir == "" or corpusDir == "" or reproDir == "" or
+        not ensureDirectory(candidateDir) or not ensureDirectory(corpusDir) or
+        not ensureDirectory(reproDir) {
+
+        println("Error: [fuzz.005.scratch] could not create the fuzz scratch directories")
+        return 1
+    }
+
+    let binary = candidateDir + "/fuzz-target-" + getPid().toString() + ".bin"
+    g_fuzzInstrumentCli = 1
+    let compileStatus = compileCommandWithAllOptions(path, binary, "default",
+        false, true, language, "", "auto", false, "", "", "", "", "")
+    g_fuzzInstrumentCli = 0
+    if compileStatus != 0 {
+        println("Error: [fuzz.006.compile] failed to build coverage-instrumented fuzz target")
+        removePathIfExists(binary)
+        return 1
+    }
+
+    let globalBuckets = Array<Int>()
+    var bi = 0
+    while bi < 65536 {
+        globalBuckets.push(0)
+        bi = bi + 1
+    }
+
+    let corpus = Array<String>()
+    fuzzLoadCorpusDir(corpusDir, maxBytes, corpus)
+    if corpus.length() == 0 {
+        corpus.push("")
+        let _ = writeTextAtomically(corpusDir + "/seed-0.input", "")
+    }
+
+    let keepScratch = parsed.hasOption("--keep-scratch")
+    println("fuzz: seed=" + seed.toString() + " iterations=" +
+        iterations.toString() + " max-bytes=" + maxBytes.toString() +
+        " corpus=" + corpusDir)
+    g_fuzzState = seed
+
+    // Evaluate initial corpus entries to establish baseline edge coverage.
+    let mapPath = candidateDir + "/coverage-" + getPid().toString() + ".map"
+    var ci = 0
+    while ci < corpus.length() {
+        let seedPath = candidateDir + "/seed-" + ci.toString() + ".input"
+        let _ = writeTextAtomically(seedPath, corpus[ci])
+        let _ = deleteFile(mapPath)
+        let cmd = "SEEN_FUZZ_MAP_OUT=" + mainCompilerShellQuote(mapPath) + " " +
+            mainCompilerShellQuote(binary) + " " + mainCompilerShellQuote(seedPath) +
+            " < " + mainCompilerShellQuote(seedPath) + " >/dev/null 2>&1"
+        let _ = runProgram(cmd)
+        let _ = fuzzAbsorbCoverageMap(mapPath, globalBuckets)
+        if not keepScratch { let _ = deleteFile(seedPath) }
+        ci = ci + 1
+    }
+
+    var crashes = 0
+    var index = 0
+    while index < iterations {
+        var baseIdx = fuzzNextState() % corpus.length()
+        if baseIdx < 0 { baseIdx = 0 - baseIdx }
+        var otherIdx = fuzzNextState() % corpus.length()
+        if otherIdx < 0 { otherIdx = 0 - otherIdx }
+        let candidate = fuzzMutateInput(corpus[baseIdx], corpus[otherIdx], maxBytes)
+        let candidatePath = candidateDir + "/candidate-" + index.toString() + ".input"
+        if not writeTextAtomically(candidatePath, candidate) {
+            println("Error: [fuzz.005.scratch] could not write '" + candidatePath + "'")
+            removePathIfExists(binary)
+            return 1
+        }
+        let _ = deleteFile(mapPath)
+        let runCmd = "SEEN_FUZZ_MAP_OUT=" + mainCompilerShellQuote(mapPath) + " " +
+            mainCompilerShellQuote(binary) + " " + mainCompilerShellQuote(candidatePath) +
+            " < " + mainCompilerShellQuote(candidatePath) + " >/dev/null 2>&1"
+        let status = runProgram(runCmd)
+        if status != 0 {
+            crashes = crashes + 1
+            let reproPath = reproDir + "/fuzz-seed" + seed.toString() +
+                "-iteration" + index.toString() + ".input"
+            if writeTextAtomically(reproPath, candidate) {
+                println("fuzz: iteration " + index.toString() + ": crash (exit " +
+                    status.toString() + ") -> " + reproPath)
+            } else {
+                println("fuzz: iteration " + index.toString() + ": crash (exit " +
+                    status.toString() + ") -> repro not saved")
+            }
+        } else {
+            let gained = fuzzAbsorbCoverageMap(mapPath, globalBuckets)
+            if gained > 0 and not corpus.contains(candidate) and corpus.length() < 512 {
+                corpus.push(candidate)
+                let entryPath = corpusDir + "/corpus-seed" + seed.toString() +
+                    "-iter" + index.toString() + ".input"
+                let _ = writeTextAtomically(entryPath, candidate)
+            }
+        }
+        let _ = deleteFile(mapPath)
+        if not keepScratch {
+            let _ = deleteFile(candidatePath)
+        }
+        index = index + 1
+    }
+
+    if not keepScratch {
+        removePathIfExists(binary)
+    }
+    let edgesCovered = fuzzCountCoveredEdges(globalBuckets)
+    println("fuzz: " + iterations.toString() + " iteration(s) completed, " +
+        crashes.toString() + " crash(es), " + edgesCovered.toString() +
+        " edge(s) covered, " + corpus.length().toString() + " corpus entry(ies)")
+    if crashes > 0 { return 2 }
+    return 0
+}
+
+///
 CLI entry point. Dispatches to subcommands: compile, check, run, lsp,
+guide, fmt, lint, bench, fuzz,
 bundle, sign, notarize, lipo, ipa, translate, import-c. The compile subcommand does its own
 extensive flag parsing here before delegating to compileCommandWithFullTargeting.
 ///
@@ -22788,6 +24108,7 @@ fun main() r: Int {
         if parsed.hasOption("--fast") { g_fastMode = 1 }
         if parsed.hasOption("--O2") { g_O2Mode = 1 }
         if parsed.hasOption("--bounds-check") { g_boundsCheckCli = 1 }
+        if parsed.hasOption("--report-elision") { g_reportElisionCli = 1 }
         if parsed.hasOption("--panic-on-overflow") { g_panicOnOverflowCli = 1 }
         // FEL-3122: the checked build mode. Bounds, null and memory-safety
         // checks are always on; checked adds what a release build leaves
@@ -22901,6 +24222,13 @@ fun main() r: Int {
         let timeoutSeconds = parseTestTimeoutSeconds(
             parsed.valueOr("--timeout", "600"))
         let profile = parsed.valueOr("--profile", "default")
+        let incrementalMode = parsed.valueOr("--incremental", "reuse")
+        if incrementalMode != "reuse" and incrementalMode != "force" and
+            incrementalMode != "off" {
+            println("Error: [test.001b.invalid] --incremental must be reuse, force, or off")
+            printTestUsage()
+            return 2
+        }
         if jobs != 1 or timeoutSeconds < 1 or
             (profile != "default" and profile != "ci" and
              profile != "coverage" and
@@ -22917,7 +24245,8 @@ fun main() r: Int {
             parsed.hasOption("--include-ignored"),
             parsed.hasOption("--include-slow"),
             parsed.hasOption("--allow-privileged"),
-            parsed.valuesFor("--report"), testCliOperationContext())
+            parsed.valuesFor("--report"), incrementalMode,
+            testCliOperationContext())
     }
 
     if command == "check" {
@@ -22953,7 +24282,8 @@ fun main() r: Int {
             println("Error: missing or incomplete language pack '" + language + "'")
             return 1
         }
-        return checkCommandWithProfile(inputFile, profile, language)
+        return checkCommandWithIncremental(inputFile, profile, language,
+            parsed.valueOr("--incremental", "reuse"))
     }
 
     if command == "run" {
@@ -22999,6 +24329,46 @@ fun main() r: Int {
         if requireCliArity(command, parsed, 0, 0) != 0 { return 1 }
         return runLspServer()
     }
+    if command == "guide" {
+        let parsed = parseGuideCli(argv)
+        if parsed.help { printGuideUsage(); return 0 }
+        if not parsed.ok { return reportCliParseError(command, parsed) }
+        if requireCliArity(command, parsed, 0, 0) != 0 { return 1 }
+        return guideCommand(parsed)
+    }
+
+    if command == "fmt" or command == "format" {
+        let parsed = parseFmtCli(argv)
+        if parsed.help { printFmtUsage(); return 0 }
+        if not parsed.ok { return reportCliParseError(command, parsed) }
+        if requireCliArity(command, parsed, 1, 64) != 0 { return 1 }
+        return fmtCommand(parsed)
+    }
+
+    if command == "lint" {
+        let parsed = parseLintCli(argv)
+        if parsed.help { printLintUsage(); return 0 }
+        if not parsed.ok { return reportCliParseError(command, parsed) }
+        if requireCliArity(command, parsed, 1, 64) != 0 { return 1 }
+        return lintCommand(parsed)
+    }
+
+    if command == "bench" {
+        let parsed = parseBenchCli(argv)
+        if parsed.help { printBenchUsage(); return 0 }
+        if not parsed.ok { return reportCliParseError(command, parsed) }
+        if requireCliArity(command, parsed, 1, 1) != 0 { return 1 }
+        return benchCommand(parsed)
+    }
+
+    if command == "fuzz" {
+        let parsed = parseFuzzCli(argv)
+        if parsed.help { printFuzzUsage(); return 0 }
+        if not parsed.ok { return reportCliParseError(command, parsed) }
+        if requireCliArity(command, parsed, 1, 1) != 0 { return 1 }
+        return fuzzCommand(parsed)
+    }
+
 
     if command == "bundle" {
         let parsed = parsePlatformCli(argv, command)

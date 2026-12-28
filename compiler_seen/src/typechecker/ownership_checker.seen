@@ -30,6 +30,24 @@ import typechecker.ownership_rules.{functionResultHasBorrowedNullablePayload, ow
 // check can run in a forked worker. The caller owns the returned array.
 // The older @move path in lexical_semantic.seen is separate and untouched.
 //
+// Linear resources (opt-in `@linear`). A class that carries the `@linear`
+// decorator has no implicit drop: code generation never destroys such a value
+// on a scope exit, an overwrite or a discarded temporary (ir_drop_glue.seen,
+// ir_autofree_state.seen). This checker therefore requires every owner of a
+// @linear value to be consumed exactly once on every path that leaves its
+// scope, and names the resource and the exit when that fails:
+//   E_LINEAR_LEAK            a live owner leaves its scope (or is overwritten)
+//   E_LINEAR_DOUBLE_CONSUME  the owner is consumed again after its consumption
+//   E_LINEAR_ESCAPE          the owner is moved into a position that would
+//                            drop it implicitly or cannot track it
+// A linear resource may only be moved whole into a directly typed destination:
+// an `own` parameter, a result, another linear owner of the same class, or an
+// explicit `.free()`/`drop()`. Fields, elements, containers, nullable boxes,
+// closures, globals, `take`/`replace`/`swap`, temporaries that keep no owner
+// and every other type mismatch are rejected. R5 keeps a linear type out of a
+// region (region_checker.seen). A program with no `@linear` class pays two
+// array pushes per binding and nothing else.
+//
 // Model. Every binding of an owned (non-Copy) type is an owner or a borrow,
 // decided from its initialiser by design table 3.9. An owner has a state:
 // 0 available, 1 moved, 2 moved on some paths, 3 moved by an earlier
@@ -193,7 +211,21 @@ class OwnChecker {
     var freedPlaces: Array<String>
     var freedPlaceDepths: Array<Int>
     var freedPlaceLines: Array<Int>
-
+    // Lexical scope depth of every binding, and whether its type is a
+    // @linear resource: 0 not linear, 1 the resource class held directly,
+    // 2 a linear class behind a wrapper this contract cannot track.
+    var depths: Array<Int>
+    var linearFlags: Array<Int>
+    // Canonical owners of the program's @linear classes, read from the
+    // registry once per module. Empty for a program without linear
+    // resources, which makes every linear rule a no-op.
+    var linearClasses: Array<String>
+    // Declared type the immediate whole-name move may hand a linear owner
+    // to ("" allows none), the type of the binding being initialised, and
+    // the declared result type of the function being checked.
+    var linearDestination: String
+    var linearInitDestination: String
+    var linearReturnType: String
     static fun new(env: LocalTypeEnv,
         regions: RegionBindingTable) r: OwnChecker {
         return OwnChecker{
@@ -245,7 +277,13 @@ class OwnChecker {
             whyTexts: Array<String>(),
             freedPlaces: Array<String>(),
             freedPlaceDepths: Array<Int>(),
-            freedPlaceLines: Array<Int>()
+            freedPlaceLines: Array<Int>(),
+            depths: Array<Int>(),
+            linearFlags: Array<Int>(),
+            linearClasses: Array<String>(),
+            linearDestination: "",
+            linearInitDestination: "",
+            linearReturnType: ""
         }
     }
 }
@@ -455,6 +493,181 @@ fun ownTypeHasUserDrop(c: OwnChecker, registry: SemanticDeclarationRegistry, ide
     return registry.hasDecorator(base, "c_resource")
 }
 
+// ---- Linear resources (@linear) ----
+
+// Owners of the program's @linear classes, from the registry's decorator
+// table. Called once per module.
+fun ownCollectLinearClasses(c: OwnChecker,
+    registry: SemanticDeclarationRegistry) r: Void {
+    var i = 0
+    while i < registry.decoratorNames.length() {
+        if registry.decoratorNames[i] == "linear" and
+            registry.decoratorOwners[i] != "" {
+
+            c.linearClasses.push(registry.decoratorOwners[i])
+        }
+        i = i + 1
+    }
+}
+
+// True when this identity names a value of a @linear class.
+fun ownIdentityIsLinear(c: OwnChecker, identity: String) r: Bool {
+    if c.linearClasses.length() == 0 { return false }
+    if identity == "" or identity == "Unknown" { return false }
+    let base = localTypeBaseName(localStripNullable(identity))
+    if base == "" { return false }
+    if semanticIsBuiltinType(base) or semanticBuiltinGenericArity(base) >= 0 {
+        return false
+    }
+    let canonical = semanticCanonicalDeclaration(c.env.moduleName, base)
+    var i = 0
+    while i < c.linearClasses.length() {
+        let owner = c.linearClasses[i]
+        if owner == base or owner == canonical { return true }
+        if owner.endsWith("::" + base) { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// True when the identity is a bare named class type: no nullable, no
+// generic arguments, no array, pointer, function or projection shape.
+fun ownLinearSpellingIsBare(identity: String) r: Bool {
+    var text = identity
+    if text.startsWith("own:") {
+        text = text.substring(4, text.length())
+    } else if text.startsWith("move:") {
+        text = text.substring(5, text.length())
+    } else if text.startsWith("ref:") {
+        text = text.substring(4, text.length())
+    } else if text.startsWith("borrow:") {
+        text = text.substring(7, text.length())
+    }
+    if text == "" { return false }
+    if text.contains("?") or text.contains("<") or text.contains(">") or
+        text.contains("[") or text.contains("*") or text.contains("(") or
+        text.contains(",") or text.contains(" ") {
+
+        return false
+    }
+    return true
+}
+
+// True when a linear owner of type `source` may be handed to a destination
+// whose declared type is `destination`: the same class, held directly.
+fun ownLinearDestinationMatches(source: String, destination: String) r: Bool {
+    if destination == "" { return false }
+    if not ownLinearSpellingIsBare(destination) { return false }
+    let sourceBase = localTypeBaseName(source)
+    let destinationBase = localTypeBaseName(destination)
+    if sourceBase == "" or destinationBase == "" { return false }
+    if sourceBase == destinationBase { return true }
+    if sourceBase.endsWith("::" + destinationBase) { return true }
+    if destinationBase.endsWith("::" + sourceBase) { return true }
+    return false
+}
+
+// 0 for a type that is not linear, 1 for a @linear class held directly,
+// 2 for a @linear class behind a wrapper.
+fun ownLinearKindOfIdentity(c: OwnChecker, identity: String) r: Int {
+    if not ownIdentityIsLinear(c, identity) { return 0 }
+    if ownLinearSpellingIsBare(identity) { return 1 }
+    return 2
+}
+
+// The path that leaves a scope must have consumed every linear owner bound
+// from `fromDepth` down: a linear resource has no implicit drop.
+fun ownCheckLinearExits(c: OwnChecker, fromDepth: Int, exitText: String)
+    r: Void {
+
+    if c.linearClasses.length() == 0 { return }
+    if c.dead != 0 { return }
+    var i = 0
+    while i < c.kinds.length() {
+        if c.linearFlags[i] == 1 and c.kinds[i] == 1 and
+            c.depths[i] >= fromDepth and c.states[i] != 1 {
+
+            ownReportLinearExit(c, i, exitText)
+        }
+        i = i + 1
+    }
+}
+
+fun ownReportLinearExit(c: OwnChecker, index: Int, exitText: String)
+    r: Void {
+
+    let name = c.env.names[index]
+    let typeName = c.env.types[index]
+    let state = c.states[index]
+    var how = "is never consumed"
+    if state == 2 {
+        how = "is consumed on some paths only (consumed at " +
+            ownPosition(c.moveLines[index], c.moveColumns[index]) + ")"
+    } else if state == 3 {
+        how = "is consumed inside a loop, so a path can leave before it is consumed"
+    } else if state == 4 {
+        how = "has fields moved out and is never consumed as a whole"
+    }
+    ownReport(c, "E_LINEAR_LEAK", "linear-exit", name,
+        "'" + name + "' is a @linear resource of type '" + typeName +
+        "' and " + how + "; control leaves it at " + exitText + " (" +
+        ownPosition(c.line, c.column) + ") and a linear resource has no " +
+        "implicit drop. Consume it exactly once on every path: pass it to " +
+        "an `own` parameter, return it, bind it to another linear owner, " +
+        "or free() it")
+}
+
+// A linear owner is consumed again after its consumption.
+fun ownReportLinearDoubleConsume(c: OwnChecker, index: Int, name: String)
+    r: Void {
+
+    let moved = ownPosition(c.moveLines[index], c.moveColumns[index])
+    let used = ownPosition(c.line, c.column)
+    var how = "consumed"
+    if c.moveReasons[index] == 1 { how = "freed" }
+    if c.states[index] == 2 {
+        ownReport(c, "E_LINEAR_DOUBLE_CONSUME", "use@" + moved, name,
+            "'" + name + "' is a @linear resource that may already have " +
+            "been " + how + " at " + moved + " on another control-flow " +
+            "path; using or consuming it at " + used +
+            " would violate its single consumption")
+        return
+    }
+    if c.states[index] == 3 {
+        ownReport(c, "E_LINEAR_DOUBLE_CONSUME", "use@" + moved, name,
+            "'" + name + "' is a @linear resource that was " + how +
+            " inside a loop at " + moved + " in an earlier iteration; " +
+            "using or consuming it at " + used +
+            " would consume it more than once")
+        return
+    }
+    ownReport(c, "E_LINEAR_DOUBLE_CONSUME", "use@" + moved, name,
+        "'" + name + "' is a @linear resource that was already " + how +
+        " at " + moved + "; consuming it again at " + used +
+        " would consume it twice")
+}
+
+// A @linear value produced here keeps no owner: only a place (a binding, one
+// of its fields or an element) may be read without consuming it.
+fun ownCheckLinearTemporary(c: OwnChecker, registry: SemanticDeclarationRegistry,
+    expression: ParserExpressionNode, context: String) r: Void {
+
+    if c.linearClasses.length() == 0 { return }
+    let kind = expression.kind
+    if kind != "Call" and kind != "MethodCall" and kind != "StructLiteral" {
+        return
+    }
+    let identity = localTypeOfExpression(c.env, registry, expression)
+    if identity == "" { return }
+    if not ownIdentityIsLinear(c, identity) { return }
+    ownReport(c, "E_LINEAR_ESCAPE", "linear-temporary",
+        ownPlaceText(expression),
+        "a @linear resource of type '" + identity + "' is produced here and " +
+        "then " + context + ", so nothing consumes it; a linear resource " +
+        "has no implicit drop. Bind it to a linear owner, pass it to an " +
+        "`own` parameter or return it")
+}
+
 // Casts and local owner moves preserve physical allocation provenance. A
 // function's nominal return type alone is never an exact-allocation proof.
 fun ownActualAllocationType(c: OwnChecker, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
@@ -542,6 +755,22 @@ fun ownDefine(c: OwnChecker, name: String, identity: String, kind: Int,
     c.movedFields.push("")
     c.borrowSources.push("")
     c.actualTypes.push("")
+    c.depths.push(c.scopeDepth)
+    let linear = ownLinearKindOfIdentity(c, identity)
+    c.linearFlags.push(linear)
+    if linear == 2 {
+        ownReport(c, "E_LINEAR_ESCAPE", "linear-binding", name,
+            "'" + name + "' has type '" + identity + "', which holds a " +
+            "@linear resource behind a wrapper; a linear resource must be " +
+            "held directly as its own class type, so that its consumption " +
+            "can be checked")
+    } else if linear == 1 and kind != 1 and kind != 2 {
+        ownReport(c, "E_LINEAR_ESCAPE", "linear-binding", name,
+            "'" + name + "' is a @linear resource of type '" + identity +
+            "' that is neither an owner nor a borrow of one; a linear " +
+            "resource cannot be a Copy value, a region-bound value or an " +
+            "unresolved type")
+    }
 }
 
 fun ownBeginScope(c: OwnChecker) r: Void {
@@ -576,6 +805,8 @@ fun ownEndScope(c: OwnChecker) r: Void {
         c.movedFields.pop()
         c.borrowSources.pop()
         c.actualTypes.pop()
+        c.depths.pop()
+        c.linearFlags.pop()
     }
 }
 
@@ -725,6 +956,14 @@ fun ownMoveBinding(c: OwnChecker, index: Int, reason: Int) r: Void {
 // destructor receiver. Owning projected transfers instead consume the root.
 fun ownMoveField(c: OwnChecker, index: Int, field: String) r: Void {
     if c.dead != 0 { return }
+    if c.linearFlags[index] == 1 {
+        ownReport(c, "E_LINEAR_ESCAPE", "linear-field",
+            c.env.names[index] + "." + field,
+            "'" + c.env.names[index] + "." + field + "' moves a field out " +
+            "of '" + c.env.names[index] + "', a @linear resource; a linear " +
+            "resource is consumed as a whole value")
+        return
+    }
     let state = c.states[index]
     if state != 0 and state != 4 { return }
     if state == 0 {
@@ -778,6 +1017,10 @@ fun ownUse(c: OwnChecker, index: Int, name: String, freeing: Bool) r: Void {
     if c.kinds[index] != 1 { return }
     let state = c.states[index]
     if state == 0 { return }
+    if c.linearFlags[index] == 1 {
+        ownReportLinearDoubleConsume(c, index, name)
+        return
+    }
     if state == 4 {
         let entry = ownFieldsFirstEntry(c.movedFields[index])
         let fieldMoved = ownEntryPosition(entry)
@@ -1564,6 +1807,19 @@ fun ownConsumeName(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTabl
     if index >= 0 {
         ownUse(c, index, name, false)
         if c.kinds[index] == 1 {
+            if c.linearFlags[index] == 1 and
+                not ownLinearDestinationMatches(c.env.types[index],
+                    c.linearDestination) {
+
+                ownReport(c, "E_LINEAR_ESCAPE", "linear-move", name,
+                    "'" + name + "' is a @linear resource of type '" +
+                    c.env.types[index] + "' and cannot be consumed here: it is " +
+                    context + ", which would hold it where the compiler " +
+                    "drops it implicitly or cannot track it. A linear " +
+                    "resource may only be moved whole into an `own` " +
+                    "parameter of its own class type, a result, another " +
+                    "linear owner, or be freed explicitly")
+            }
             ownMoveBinding(c, index, 0)
         } else if c.kinds[index] == 2 {
             var hint = ownMoveHint(c.origins[index])
@@ -1659,6 +1915,17 @@ fun ownConsumePlace(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
         ownReport(c, "E_OWNERSHIP_TYPE_UNRESOLVED", "type", placeText,
             "cannot resolve the type of '" + placeText + "', which is " +
             context + "; bind it to an annotated local first")
+        return
+    }
+    // Only an owned field or element of a linear resource is rejected here: a
+    // Copy field read (`return ticket.id`) copies and moves nothing.
+    let linearRoot = c.env.lookupIndex(root)
+    if linearRoot >= 0 and c.linearFlags[linearRoot] == 1 {
+        ownReport(c, "E_LINEAR_ESCAPE", "linear-place",
+            placeText,
+            "'" + placeText + "' would move an owned field or element out " +
+            "of '" + root + "', a @linear resource; a linear resource is " +
+            "consumed as a whole value")
         return
     }
     if rootClass == 1 and fieldOnly == 1 and g_ownTakeRestorePlace != "" and
@@ -1853,10 +2120,17 @@ fun ownArgumentsTyped(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeT
                 }
                 // `argument` ends above: ownOwnsNullableViewHeader may
                 // rewrite `call`, so the argument is reached through it.
+                let savedLinearDestination = c.linearDestination
+                c.linearDestination = expectedIdentity
                 ownConsume(c, rootBody, localTypes, registry, call.arguments[i], "passed to '" + calleeText +
                     "', which takes ownership")
+                c.linearDestination = savedLinearDestination
                 c.currentWhy = ""
             } else {
+                // A borrowed argument of a linear type keeps no owner: a
+                // fresh one would be dropped when the call returns.
+                ownCheckLinearTemporary(c, registry, call.arguments[i],
+                    "passed to '" + calleeText + "', which only borrows it")
                 ownRead(c, rootBody, localTypes, registry, call.arguments[i])
             }
         }
@@ -1918,8 +2192,11 @@ fun ownCall(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, regi
         if ownCallConsumesImplicitReceiver(c, registry, declarationIndex) {
             // As for `this.method()` in ownMethodCall: the receiver moves
             // into the callee before the arguments are evaluated.
+            let savedLinearDestination = c.linearDestination
+            c.linearDestination = c.env.thisType
             ownConsumeName(c, rootBody, localTypes, registry, "this",
                 c.env.thisType, "consumed by '" + name + "()'")
+            c.linearDestination = savedLinearDestination
         }
         ownArguments(c, rootBody, localTypes, registry, call, declarationIndex, false, name)
         if functionNeverReturns(registry,
@@ -2015,6 +2292,24 @@ fun ownIntrinsic(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
     if kind == 2 { operation = "replace" }
     if kind == 3 { operation = "swap" }
     let place = call.arguments[0]
+    let linearPlaceRoot = ownPlaceRootName(c, place)
+    if linearPlaceRoot != "" {
+        let linearPlaceIndex = c.env.lookupIndex(linearPlaceRoot)
+        if linearPlaceIndex >= 0 and c.linearFlags[linearPlaceIndex] == 1 {
+            ownReport(c, "E_LINEAR_ESCAPE", "linear-intrinsic",
+                ownPlaceText(place),
+                "'" + operation + "' cannot act on '" + linearPlaceRoot +
+                "', a @linear resource: it leaves the place behind, and a " +
+                "linear resource is consumed as a whole value")
+            var linearArgument = 0
+            while linearArgument < call.arguments.length() {
+                ownRead(c, rootBody, localTypes, registry,
+                    call.arguments[linearArgument])
+                linearArgument = linearArgument + 1
+            }
+            return
+        }
+    }
     var placesValid = ownIsPurePlace(c, registry, place)
     if kind == 3 and not ownIsPurePlace(c, registry, call.arguments[1]) {
         placesValid = false
@@ -2288,16 +2583,24 @@ fun ownMethodCall(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable
     }
     if simple {
         if consumesReceiver {
+            let savedLinearDestination = c.linearDestination
+            c.linearDestination = receiverIdentity
             ownConsumeName(c, rootBody, localTypes, registry, call.literalValue, receiverIdentity,
                 "consumed by '." + methodName + "()'")
+            c.linearDestination = savedLinearDestination
         } else if receiverIndex >= 0 {
             ownUse(c, receiverIndex, call.literalValue, false)
         }
     } else if call.operands.length() > 0 {
         if consumesReceiver {
+            let savedLinearDestination = c.linearDestination
+            c.linearDestination = receiverIdentity
             ownConsume(c, rootBody, localTypes, registry, call.operands[0], "consumed by '." + methodName +
                 "()'")
+            c.linearDestination = savedLinearDestination
         } else {
+            ownCheckLinearTemporary(c, registry, call.operands[0],
+                "read as the receiver of '." + methodName + "()'")
             c.projecting = 1
             ownRead(c, rootBody, localTypes, registry, call.operands[0])
             c.projecting = 0
@@ -2478,6 +2781,16 @@ fun ownEscapingClosure(c: OwnChecker, rootBody: BlockNode, localTypes: LocalType
         if index >= 0 and localCopiedPayload(c.env, registry, c.env.types[index]) != "" {
             // The environment gets its own copy of a T? that is copied.
             ownUse(c, index, name, false)
+        } else if index >= 0 and c.kinds[index] == 1 and
+            c.linearFlags[index] == 1 {
+
+            // The environment is released when the closure dies and the body
+            // may run any number of times: a linear resource cannot be
+            // captured by a closure that outlives its frame.
+            ownReport(c, "E_LINEAR_ESCAPE", "linear-capture", name,
+                "'" + name + "' is a @linear resource and cannot be captured " +
+                "by a closure that outlives it: the environment drops its " +
+                "captures implicitly and the body may run any number of times")
         } else if index >= 0 and c.kinds[index] == 1 {
             if c.closureDepth > 0 and index < c.closureBindingFloor {
                 // The enclosing closure only borrows its own captures.
@@ -2627,6 +2940,10 @@ fun ownClosure(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDecl
     let savedContinueDepths = replace(c.continueDepths, Array<Int>())
     let savedLoopScopes = replace(c.loopScopeDepths, Array<Int>())
     let savedTryMoved = replace(c.tryMoved, Array<Int>())
+    let savedLinearDestination = c.linearDestination
+    let savedLinearInitDestination = c.linearInitDestination
+    c.linearDestination = ""
+    c.linearInitDestination = ""
     let savedReturns = replace(c.closureReturns, Array<OwnSnapshot>())
     let loopDepth = c.loopDepth
     let tryDepth = c.tryDepth
@@ -2703,7 +3020,9 @@ fun ownClosure(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDecl
             returned = returned + 1
         }
         c.closureReturns = returns
+        ownCheckLinearExits(c, c.scopeDepth, "the end of this closure body")
         ownEndScope(c)
+        ownCheckLinearExits(c, c.scopeDepth, "the end of this closure")
         ownEndScope(c)
         while c.deferDepths.length() > 0 { ownPopDefer(c) }
         let back = ownSnapshot(c)
@@ -2726,6 +3045,8 @@ fun ownClosure(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDecl
     c.continueDepths = savedContinueDepths
     c.loopScopeDepths = savedLoopScopes
     c.tryMoved = savedTryMoved
+    c.linearDestination = savedLinearDestination
+    c.linearInitDestination = savedLinearInitDestination
     c.closureReturns = savedReturns
     c.loopDepth = loopDepth
     c.tryDepth = tryDepth
@@ -2768,6 +3089,10 @@ fun ownIfExpression(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
     mode: Int, declaredWithVar: Bool, context: String) r: Int {
 
     if expression.operands.length() < 3 { return 0 }
+    let linearDestination = c.linearDestination
+    let linearInitDestination = c.linearInitDestination
+    c.linearDestination = ""
+    c.linearInitDestination = ""
     ownRead(c, rootBody, localTypes, registry, expression.operands[0])
     let entry = ownSnapshot(c)
     var i = 0
@@ -2777,8 +3102,12 @@ fun ownIfExpression(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
         ownRead(c, rootBody, localTypes, registry, expression.arguments[i])
         i = i + 1
     }
+    c.linearDestination = linearDestination
+    c.linearInitDestination = linearInitDestination
     let thenKind = ownValue(c, rootBody, localTypes, registry, expression.operands[1], mode, declaredWithVar,
         context)
+    c.linearDestination = ""
+    c.linearInitDestination = ""
     let thenState = ownSnapshot(c)
     ownRestore(c, entry)
     i = i + 1
@@ -2786,8 +3115,12 @@ fun ownIfExpression(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
         ownRead(c, rootBody, localTypes, registry, expression.arguments[i])
         i = i + 1
     }
+    c.linearDestination = linearDestination
+    c.linearInitDestination = linearInitDestination
     let elseKind = ownValue(c, rootBody, localTypes, registry, expression.operands[2], mode, declaredWithVar,
         context)
+    c.linearDestination = ""
+    c.linearInitDestination = ""
     ownJoin(c, thenState)
     return ownMergeKinds(thenKind, elseKind)
 }
@@ -2795,6 +3128,10 @@ fun ownIfExpression(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
 fun ownWhenExpression(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     mode: Int, declaredWithVar: Bool, context: String) r: Int {
 
+    let linearDestination = c.linearDestination
+    let linearInitDestination = c.linearInitDestination
+    c.linearDestination = ""
+    c.linearInitDestination = ""
     if expression.operands.length() > 0 {
         ownRead(c, rootBody, localTypes, registry, expression.operands[0])
     }
@@ -2832,8 +3169,12 @@ fun ownWhenExpression(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeT
             if body.kind == "ReturnExpr" {
                 ownRead(c, rootBody, localTypes, registry, body)
             } else {
+                c.linearDestination = linearDestination
+                c.linearInitDestination = linearInitDestination
                 let armKind = ownValue(c, rootBody, localTypes, registry, body, mode, declaredWithVar,
                     context)
+                c.linearDestination = ""
+                c.linearInitDestination = ""
                 if armCount == 0 {
                     kind = armKind
                 } else {
@@ -2879,7 +3220,9 @@ fun ownReadValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
     if kind == "TryPropagate" and expression.operands.length() > 0 and
         localTypeIsResult(localPropagatedType(c.env, registry, expression.operands[0])) {
         // Either edge consumes the wrapper: Err transfers it to the caller,
-        // while Ok moves its payload out and releases the container.
+        // while Ok moves its payload out and releases the container. The Err
+        // edge leaves the function, so every linear owner must be consumed.
+        ownCheckLinearExits(c, 0, "this '?' error propagation")
         ownConsume(c, rootBody, localTypes, registry, expression.operands[0], "propagated with '?'")
         return
     }
@@ -3003,11 +3346,26 @@ fun ownReadValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
                 // Rebinding a borrow or writing a Copy value moves nothing.
                 ownRead(c, rootBody, localTypes, registry, expression.operands[0])
             } else {
+                var linearDestination = ""
+                if targetIndex >= 0 { linearDestination = c.env.types[targetIndex] }
+                let savedLinearDestination = c.linearDestination
+                c.linearDestination = linearDestination
                 ownConsume(c, rootBody, localTypes, registry, expression.operands[0], "assigned to '" +
                     target + "'")
+                c.linearDestination = savedLinearDestination
             }
         }
         if targetIndex >= 0 and c.kinds[targetIndex] == 1 and c.dead == 0 {
+            // An assignment over a live linear owner would drop the value it
+            // holds without consuming it.
+            if c.linearFlags[targetIndex] == 1 and c.states[targetIndex] != 1 {
+                ownReport(c, "E_LINEAR_LEAK", "linear-overwrite", target,
+                    "'" + target + "' is a @linear resource that is still " +
+                    "live, so assigning to it at " +
+                    ownPosition(c.line, c.column) + " would drop the value " +
+                    "it holds without consuming it. Consume it first: pass " +
+                    "it to an `own` parameter, return it or free() it")
+            }
             // Assignment gives the owner a new value.
             c.states[targetIndex] = 0
             c.movedFields[targetIndex] = ""
@@ -3080,6 +3438,7 @@ fun ownReadValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
             ownReturnValue(c, rootBody, localTypes, registry, expression.operands[0])
         }
         ownRunDefers(c, rootBody, localTypes, registry, 0)
+        ownCheckLinearExits(c, 0, "this return")
         if c.closureDepth > 0 and c.dead == 0 {
             c.closureReturns.push(ownSnapshot(c))
         }
@@ -3136,6 +3495,10 @@ fun ownConsume(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, r
 fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, expression: ParserExpressionNode,
     context: String) r: Void {
 
+    // Only an immediate whole-name move may hand a linear owner to its
+    // destination; nothing evaluated deeper inherits it.
+    let linearDestination = c.linearDestination
+    c.linearDestination = ""
     if expression.provenValue {
         // A guarded read proves a non-null payload, not ownership. A global
         // read is still a place that keeps owning its value (for example the
@@ -3169,7 +3532,9 @@ fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
         if c.env.lookupIndex(name) < 0 {
             identity = localTypeOfExpression(c.env, registry, expression)
         }
+        c.linearDestination = linearDestination
         ownConsumeName(c, rootBody, localTypes, registry, name, identity, context)
+        c.linearDestination = ""
         return
     }
     // `x?.n` with a Copy or String `n` is a new `T?` holding its own copy
@@ -3194,11 +3559,15 @@ fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
         return
     }
     if kind == "IfExpression" {
+        c.linearDestination = linearDestination
         let _ = ownIfExpression(c, rootBody, localTypes, registry, expression, 1, false, context)
+        c.linearDestination = ""
         return
     }
     if kind == "WhenExpression" {
+        c.linearDestination = linearDestination
         let _ = ownWhenExpression(c, rootBody, localTypes, registry, expression, 1, false, context)
+        c.linearDestination = ""
         return
     }
     if ownershipCastReadsAddress(expression) {
@@ -3209,6 +3578,9 @@ fun ownConsumeValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
     if (kind == "Cast" or kind == "TryPropagate" or kind == "Await") and
         expression.operands.length() > 0 {
 
+        if kind == "TryPropagate" {
+            ownCheckLinearExits(c, 0, "this '?' error propagation")
+        }
         ownConsume(c, rootBody, localTypes, registry, expression.operands[0], context)
         return
     }
@@ -3278,6 +3650,10 @@ fun ownInitializer(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTabl
 fun ownInitializerValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, initializer: ParserExpressionNode,
     declaredWithVar: Bool) r: Int {
 
+    // The binding being declared is the only destination an initialiser may
+    // hand a linear owner to, and only by an immediate whole-name move.
+    let linearInitDestination = c.linearInitDestination
+    c.linearInitDestination = ""
     let kind = initializer.kind
     if initializer.provenValue {
         ownRead(c, rootBody, localTypes, registry, initializer)
@@ -3289,6 +3665,7 @@ fun ownInitializerValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTyp
     }
     if kind == "TryPropagate" and initializer.operands.length() > 0 and
         localTypeIsResult(localPropagatedType(c.env, registry, initializer.operands[0])) {
+        ownCheckLinearExits(c, 0, "this '?' error propagation")
         ownConsume(c, rootBody, localTypes, registry, initializer.operands[0], "propagated with '?'")
         return 1
     }
@@ -3308,6 +3685,16 @@ fun ownInitializerValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTyp
                 return 2
             }
             if c.kinds[index] == 1 {
+                if c.linearFlags[index] == 1 and
+                    not ownLinearDestinationMatches(c.env.types[index],
+                        linearInitDestination) {
+
+                    ownReport(c, "E_LINEAR_ESCAPE", "linear-init", name,
+                        "'" + name + "' is a @linear resource of type '" +
+                        c.env.types[index] + "' and cannot be bound to a " +
+                        "binding of another type; a linear resource must be " +
+                        "held directly as its own class type")
+                }
                 ownMoveBinding(c, index, 0)
                 return 1
             }
@@ -3357,10 +3744,15 @@ fun ownInitializerValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTyp
         return 2
     }
     if shape == 4 {
+        c.linearInitDestination = linearInitDestination
         if kind == "IfExpression" {
-            return ownIfExpression(c, rootBody, localTypes, registry, initializer, 2, declaredWithVar, "")
+            let ifKind = ownIfExpression(c, rootBody, localTypes, registry, initializer, 2, declaredWithVar, "")
+            c.linearInitDestination = ""
+            return ifKind
         }
-        return ownWhenExpression(c, rootBody, localTypes, registry, initializer, 2, declaredWithVar, "")
+        let whenKind = ownWhenExpression(c, rootBody, localTypes, registry, initializer, 2, declaredWithVar, "")
+        c.linearInitDestination = ""
+        return whenKind
     }
     if shape == 1 {
         ownRead(c, rootBody, localTypes, registry, initializer)
@@ -3608,6 +4000,7 @@ fun ownLoop(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, regi
                 ownDefine(c, statement.variableName, identity, kind, origin)
             }
             ownChildBlock(c, rootBody, localTypes, registry, statement.loopBody, 2)
+            ownCheckLinearExits(c, c.scopeDepth, "the end of this loop iteration")
             ownEndScope(c)
         } else {
             ownChildBlock(c, rootBody, localTypes, registry, statement.loopBody, 2)
@@ -3644,6 +4037,8 @@ fun ownLetStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTab
     let initializer = statement.initializer
     let hasInitializer = initializer.kind != "None" and initializer.kind != ""
     if name == "" or name == "_" {
+        ownCheckLinearTemporary(c, registry, initializer,
+            "bound to no name, so nothing consumes it")
         ownRead(c, rootBody, localTypes, registry, initializer)
         return
     }
@@ -3687,7 +4082,10 @@ fun ownLetStatementBody(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTyp
         if hasInitializer and not functionVar and ownIsPlainFunctionValue(c, registry, initializer) {
             ownRead(c, rootBody, localTypes, registry, initializer)
         } else if hasInitializer {
+            let savedLinearInit = c.linearInitDestination
+            c.linearInitDestination = identity
             kind = ownInitializer(c, rootBody, localTypes, registry, initializer, functionVar)
+            c.linearInitDestination = savedLinearInit
             // A reassignable function binding may later hold an environment.
             if functionVar and kind == 0 { kind = 1 }
         } else {
@@ -3695,8 +4093,11 @@ fun ownLetStatementBody(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTyp
         }
     } else if ownCopyState(c, registry, identity) == 0 {
         if hasInitializer {
+            let savedLinearInit = c.linearInitDestination
+            c.linearInitDestination = identity
             kind = ownInitializer(c, rootBody, localTypes, registry, initializer,
                 statement.kind == "Var" or statement.kind == "UiState")
+            c.linearInitDestination = savedLinearInit
         } else {
             kind = 1
         }
@@ -3715,7 +4116,12 @@ fun ownLetStatementBody(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTyp
 }
 
 fun ownReturnValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, value: ParserExpressionNode) r: Void {
-    if c.returnsBorrow != 0 { ownRead(c, rootBody, localTypes, registry, value); return }
+    if c.returnsBorrow != 0 {
+        ownCheckLinearTemporary(c, registry, value,
+            "returned as a borrow, so the caller never owns it")
+        ownRead(c, rootBody, localTypes, registry, value)
+        return
+    }
     if c.copiesScalarNullableReturns and c.closureDepth == 0 {
         let name = ownExpressionName(value)
         if name != "" {
@@ -3727,7 +4133,10 @@ fun ownReturnValue(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTabl
             }
         }
     }
+    let savedLinearDestination = c.linearDestination
+    c.linearDestination = c.linearReturnType
     ownConsume(c, rootBody, localTypes, registry, value, "returned")
+    c.linearDestination = savedLinearDestination
 }
 
 fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, registry: SemanticDeclarationRegistry, statement: StatementNode) r: Void {
@@ -3754,6 +4163,7 @@ fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
     if kind == "Return" {
         ownReturnValue(c, rootBody, localTypes, registry, statement.returnValue)
         ownRunDefers(c, rootBody, localTypes, registry, 0)
+        ownCheckLinearExits(c, 0, "this return")
         if c.closureDepth > 0 and c.dead == 0 {
             c.closureReturns.push(ownSnapshot(c))
         }
@@ -3798,6 +4208,7 @@ fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
                 bindingOrigin)
         }
         ownChildBlock(c, rootBody, localTypes, registry, statement.thenBranch, 0)
+        ownCheckLinearExits(c, c.scopeDepth, "the end of this if-let branch")
         ownEndScope(c)
         let thenState = ownSnapshot(c)
         ownRestore(c, entry)
@@ -3818,6 +4229,7 @@ fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
         if c.loopDepth > 0 {
             let loopScope = c.loopScopeDepths[c.loopScopeDepths.length() - 1]
             ownRunDefers(c, rootBody, localTypes, registry, loopScope)
+            ownCheckLinearExits(c, loopScope + 1, "this break")
             c.breakSnapshots.push(ownSnapshot(c))
             c.breakDepths.push(c.loopDepth)
         }
@@ -3828,6 +4240,7 @@ fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
         if c.loopDepth > 0 {
             let loopScope = c.loopScopeDepths[c.loopScopeDepths.length() - 1]
             ownRunDefers(c, rootBody, localTypes, registry, loopScope)
+            ownCheckLinearExits(c, loopScope + 1, "this continue")
             c.continueSnapshots.push(ownSnapshot(c))
             c.continueDepths.push(c.loopDepth)
         }
@@ -3842,6 +4255,7 @@ fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
             errdeferIndex = errdeferIndex - 1
         }
         ownRunDefers(c, rootBody, localTypes, registry, 0)
+        ownCheckLinearExits(c, 0, "this throw")
         c.dead = 1
         return
     }
@@ -3886,6 +4300,8 @@ fun ownStatement(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable,
         c.unsafeDepth = c.unsafeDepth - 1
         return
     }
+    ownCheckLinearTemporary(c, registry, statement.expression,
+        "discarded when the statement ends")
     ownRead(c, rootBody, localTypes, registry, statement.expression)
     ownRead(c, rootBody, localTypes, registry, statement.condition)
     ownChildBlock(c, rootBody, localTypes, registry, statement.thenBranch, 0)
@@ -3918,6 +4334,7 @@ fun ownBlock(c: OwnChecker, rootBody: BlockNode, localTypes: LocalTypeTable, reg
 
         ownPopDefer(c)
     }
+    ownCheckLinearExits(c, c.scopeDepth, "the end of this block")
     ownEndScope(c)
 }
 
@@ -3959,6 +4376,8 @@ fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDec
         c.movedFields.pop()
         c.borrowSources.pop()
         c.actualTypes.pop()
+        c.depths.pop()
+        c.linearFlags.pop()
     }
     while c.breakDepths.length() > 0 {
         c.breakDepths.pop()
@@ -3977,6 +4396,8 @@ fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDec
     c.dead = 0
     c.loopDepth = 0
     c.unsafeDepth = 0
+    c.linearDestination = ""
+    c.linearInitDestination = ""
     // An `unsafe fun`, or a body that is exactly one `unsafe { }` block (the
     // parser adopts the block's contents and marks the body), is an unsafe
     // context throughout.
@@ -3990,6 +4411,7 @@ fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDec
     c.copiesScalarNullableReturns = not function.isAsync and dropModeEnabled()
     c.returnsBorrow = 0
     let returnName = function.returnType.typeName
+    c.linearReturnType = returnName
     let resultConvention = conventionForResult(c.functionOwner,
         ownDecoratorConvention(registry, c.functionOwner,
             "return_convention"))
@@ -4048,7 +4470,56 @@ fun ownFunction(c: OwnChecker, localTypes: LocalTypeTable, registry: SemanticDec
         i = i + 1
     }
     ownBlock(c, function.body, localTypes, registry, function.body)
+    ownCheckLinearExits(c, c.scopeDepth, "the end of this function")
     ownEndScope(c)
+}
+
+// A @linear class cannot also be a @c_resource or declare a user `drop`
+// method: both bind destruction to scope exit, which a linear resource
+// forbids.
+fun ownCheckLinearClassDeclarations(c: OwnChecker, program: ProgramNode)
+    r: Void {
+
+    if c.linearClasses.length() == 0 { return }
+    var i = 0
+    while i < program.items.length() {
+        let item = program.items[i]
+        if item.itemType == "Class" {
+            let classNode = item.classNode
+            if classNode.hasDecorator("linear") {
+                var line = 1
+                var column = 1
+                if classNode.fields.length() > 0 {
+                    line = classNode.fields[0].line
+                    column = classNode.fields[0].column
+                } else if classNode.methods.length() > 0 {
+                    line = classNode.methods[0].line
+                    column = classNode.methods[0].column
+                }
+                if classNode.hasDecorator("c_resource") {
+                    c.diagnostics.push(SemanticDiagnostic.new("E_LINEAR_ESCAPE",
+                        "class '" + classNode.name + "' is declared @linear " +
+                        "and @c_resource; a linear resource has no implicit " +
+                        "drop, so its destructor cannot be bound to scope exit",
+                        c.env.file, line, column))
+                }
+                var m = 0
+                while m < classNode.methods.length() {
+                    let method = classNode.methods[m]
+                    if method.name == "drop" and not method.isStatic {
+                        c.diagnostics.push(SemanticDiagnostic.new("E_LINEAR_ESCAPE",
+                            "class '" + classNode.name + "' is declared " +
+                            "@linear and declares a 'drop()' destructor; a " +
+                            "linear resource has no implicit drop, so " +
+                            "consume it through an explicit method or free()",
+                            c.env.file, method.line, method.column))
+                    }
+                    m = m + 1
+                }
+            }
+        }
+        i = i + 1
+    }
 }
 
 // Check the ownership rules of one module.
@@ -4088,6 +4559,8 @@ fun checkOwnershipModule(program: ProgramNode, moduleName: String,
     let env = LocalTypeEnv.new(moduleName, file)
     let checker = OwnChecker.new(env,
         resolveRegionBindings(program, moduleName, file, registry))
+    ownCollectLinearClasses(checker, registry)
+    ownCheckLinearClassDeclarations(checker, program)
     var i = 0
     while i < program.items.length() {
         let item = program.items[i]

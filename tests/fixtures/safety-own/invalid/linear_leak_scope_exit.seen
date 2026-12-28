@@ -1,0 +1,17 @@
+// EXPECT: E_LINEAR_LEAK
+// EXPECT-TEXT: 'ticket' is a @linear resource
+// EXPECT-TEXT: the end of this block
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun touch(seed: Int) r: Void {
+    let ticket = Ticket{id: seed}
+    let _ = ticket.id
+}
+
+fun main() r: Int {
+    touch(1)
+    return 0
+}

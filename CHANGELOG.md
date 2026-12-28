@@ -5,6 +5,24 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.0] - 2026-12-28
+
+### Added
+- Offline `seen guide` (covering syntax, commands, memory/regions/`@linear`, capabilities, errors, multilingual packs) plus the byte-identical tracked `skills/seen/SKILL.md` agent guide.
+- `seen fmt` (including `--check`), `seen lint`, monotonic-clock `seen bench`, and built-in coverage-guided `seen fuzz` (`--corpus-dir`, `--repro-dir`, edge/hit-count bucket feedback, zero external tool dependencies).
+- Git-free transitive content-hash incremental caching for `seen check` and `seen test` (`--incremental reuse|force|off`).
+- Opt-in `@linear` resource contract (`E_LINEAR_LEAK`, `E_LINEAR_DOUBLE_CONSUME`, `E_LINEAR_ESCAPE`, region R5 integration, and zero implicit drop glue).
+- Closed per-function capability-token validation (`E016`) and removal of the orphaned duplicate capability checker.
+- Unreachable `when` arm warning (`W006`) for arms after catch-all or duplicate unguarded patterns.
+- Compile-time `@derive(Cli)` codegen synthesizing `fromArgs(argv)` and `cliHelp()` with zero runtime reflection.
+- `seen compile --report-elision` per-module bounds-check elision reporting and `T[N]` static-length constant-index proof (`static-length-in-range`); fallback checks and out-of-range traps remain mandatory.
+- Linux PGO `libclang_rt.profile` runtime resolver with automatic distro-path fallback (`lib/linux/libclang_rt.profile-x86_64.a`) and early `[core.rel.003.pgo_runtime]` diagnostics.
+- Feature notes and evidence boundaries in `docs/feature-status-0.26.md`, `docs/design/linear-resources.md`, and `docs/design/bounds-elision-and-static-arrays.md`.
+
+### Changed
+- Existing exhaustive matching, ADT/Result/Option, comptime, derive, scoped async, deterministic cache, cross-target (including `wasm32`), sanitizer, and PGO contracts are documented and verified as 0.26.0 boundaries.
+- The version is 0.26.0 across compiler, package client, manifests, lock files, installers, and release tooling.
+
 ## [0.25.1] - 2026-12-28
 
 ### Added

@@ -1,0 +1,26 @@
+// EXPECT: E_LINEAR_LEAK
+// EXPECT-TEXT: 'ticket' is a @linear resource
+// EXPECT-TEXT: consumed on some paths only
+@linear
+class Ticket {
+    var id: Int
+}
+
+fun consume(own t: Ticket) r: Int {
+    let id = t.id
+    t.free()
+    return id
+}
+
+fun check(flag: Bool) r: Int {
+    let ticket = Ticket{id: 3}
+    var total = 0
+    if flag {
+        total = consume(ticket)
+    }
+    return total
+}
+
+fun main() r: Int {
+    return check(false)
+}

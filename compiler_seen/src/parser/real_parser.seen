@@ -3829,12 +3829,23 @@ class RealParser {
                     if decorator.name == "packet" and not names.contains("derivedSetInt32") {
                         names = names + " derivedSetInt32 derivedInt32At"
                     }
+                    if decorator.arguments.contains("Cli") and not names.contains("derivedCliIsHelp") {
+                        names = names + " derivedCliIsHelp derivedCliHasFlag derivedCliOptionValue" +
+                            " derivedCliFindUnknown derivedCliParseInt derivedCliParseFloat"
+                    }
                 }
                 d = d + 1
             }
             i = i + 1
         }
         if names == "" { return }
+        if names.contains("derivedCliIsHelp") {
+            let cliResultNames = Array<String>()
+            if not programBindsName("Result") { cliResultNames.push("Result") }
+            if not programBindsName("Ok") { cliResultNames.push("Ok") }
+            if not programBindsName("Err") { cliResultNames.push("Err") }
+            if cliResultNames.length() > 0 { pushPreludeImport("result", cliResultNames) }
+        }
         pushPreludeImport("derive_support", names.substring(1, names.length()).split(" "))
     }
 

@@ -1460,4 +1460,8 @@ void     seen_small_vec_clear(int64_t handle);
    never opens a GPU device. Embedded zero bytes are preserved by its length. */
 int32_t seen_spirv_validate_binary(SeenString binary, int32_t vulkan_version);
 
+// Built-in edge coverage bitmap for coverage-guided `seen fuzz` (no external
+// profiler runtime required).
+void seen_fuzz_record_edge(int64_t edge_id);
+
 #endif // SEEN_RUNTIME_H
