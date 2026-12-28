@@ -976,6 +976,10 @@ COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inline_exp_accuracy.sh"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_opt_025_codegen_contracts.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_simd_vector_cast_bitcast.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_simd_tile_bounds_contract.sh"
 if [ -d "$REPO_ROOT/packages" ]; then
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_inf_simd_a.sh"
@@ -1292,6 +1296,8 @@ run_fixture sync-001h-native-migration \
     "$REPO_ROOT/seen_std/tests/sync/sync-001h.seen"
 COMPILER="$REAL_COMPILER" \
     "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_codegen_regression.sh"
+COMPILER="$REAL_COMPILER" \
+    "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_batched_decode.sh"
 "$REPO_ROOT/tests/misc_root_tests/seen_parallel_for_runtime_v2.sh"
 "$REPO_ROOT/tests/misc_root_tests/seen_json_large_object_release.sh"
 if [ -d "$REPO_ROOT/packages" ]; then

@@ -23,6 +23,39 @@ vector values and do not allocate temporary heap objects. The `SimdFloat4` and
 also exposes non-allocating `*_into` entrypoints for codegen or FFI paths that
 can provide caller-owned storage.
 
+### Vector casts and bitcasts
+
+Matching-width float/integer vectors convert lane by lane with `as`:
+
+```seen
+let f = f32x8(1.9, -2.75, 0.0, 3.25, -0.5, 7.0, 100.9, -100.2)
+let i: i32x8 = f as i32x8      // fptosi <8 x float> -> <8 x i32>, truncates toward zero
+let back: f32x8 = i as f32x8   // sitofp <8 x i32> -> <8 x float>
+```
+
+The same conversion exists for `f32x4`/`i32x4` and `f32x16`/`i32x16`.
+`as` requires equal lane counts and an `f32`/`i32` lane pair; a different lane
+count or type pair is rejected with `E_CAST_TYPE`. Numeric out-of-range inputs
+follow the scalar conversion contract (they are not saturated).
+
+Bit reinterpretation is the existing unsafe `transmute<T>` builtin and lowers
+to a register `bitcast`, preserving every bit including `-0.0`:
+
+```seen
+let f = f32x8(-0.0, 0.0, 1.0, -1.0, 123.5, -2.75, 1048576.0, -65536.0)
+let bits: i32x8 = unsafe { transmute<i32x8>(f) }
+let again: f32x8 = unsafe { transmute<f32x8>(bits) }
+```
+
+`transmute` supports `f32xN`/`i32xN` for `N = 4, 8, 16`. It is a bit-level
+reinterpretation, not a numeric conversion; use `as` when converting values.
+Coverage for `f32x16` is the same intrinsic family as `f32x8`: constructors,
+lane-wise arithmetic, `simd_fma_f32x16`, `simd_permute_f32x16`,
+`simd_shuffle_f32x16`, `simd_extract_f32x16`, `simd_select`, typed
+load/store and masked operations, exact `simd_exp_f32x16`, reductions, casts,
+and bitcasts. Broadcast is written with the constructor
+`f32x16(x, x, ..., x)`; there is no separate typed broadcast intrinsic.
+
 Low-level `simd_load_*` and `simd_store_*` builtins consume raw pointer
 addresses. They are not documented as `(Array, offset)` helpers; use reviewed
 raw-memory code or the stdlib array functions below.

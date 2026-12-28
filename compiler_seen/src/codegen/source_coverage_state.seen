@@ -62,6 +62,9 @@ fun emitBoundsSiteFailBranch(output: StringBuilder,
 // is false and the index is out of range.
 fun emitBoundsSiteFailBranchUnless(output: StringBuilder,
     indexReg: String, lenReg: String, inRangeReg: String) r: Void {
+    // A source proof known true at codegen time needs no runtime branch;
+    // later LLVM optimization would fold the constant select away anyway.
+    if inRangeReg == "true" { return }
     if inRangeReg == "" {
         emitBoundsSiteFailBranch(output, indexReg, lenReg)
         return

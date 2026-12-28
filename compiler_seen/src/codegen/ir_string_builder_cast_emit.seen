@@ -8,6 +8,7 @@ import codegen.ir_optimization.{getNextRegFn}
 import codegen.ir_literal_gen.{normalizeDoubleLiteralForLlvmImpl}
 import codegen.ir_type_mapping.{getFixedWidthScalarLlvmTypeImpl, getFixedWidthScalarSizeImpl}
 import codegen.ir_codegen_state.{codegenRegBox}
+import simd.ir_types.{simdBuiltinLanes, simdBuiltinLlvmType}
 
 ///
 StringBuilder method dispatch: append, writeToFile, appendInt, appendFloat, appendChar, clear, length, toString
@@ -106,6 +107,31 @@ fun emitCastExprImpl(output: StringBuilder, regBox: Array<Int>, innerReg: String
     // Use flag-based pattern (no early returns from nested ifs — stage1 safe)
     var castDone = 0
     var castResultReg = innerReg
+    // Vector numeric conversions: lane-wise float-to-int truncation and
+    // int-to-float, plus representation-preserving same-type casts. Bit
+    // reinterpretation is the separate unsafe `transmute<T>` builtin.
+    let sourceSimdLanes = simdBuiltinLanes(innerType)
+    let targetSimdLanes = simdBuiltinLanes(castTarget)
+    if castDone == 0 and (sourceSimdLanes > 0 or targetSimdLanes > 0) {
+        if innerType == castTarget {
+            castResultReg = innerReg
+            castDone = 1
+        } else if sourceSimdLanes > 0 and sourceSimdLanes == targetSimdLanes and
+            ((innerType.startsWith("f32") and castTarget.startsWith("i32")) or
+                (innerType.startsWith("i32") and castTarget.startsWith("f32"))) {
+            let sourceLlvm = simdBuiltinLlvmType(innerType)
+            let targetLlvm = simdBuiltinLlvmType(castTarget)
+            var vectorCastOp = "fptosi"
+            if innerType.startsWith("i32") { vectorCastOp = "sitofp" }
+            output.append("  " + cReg + " = " + vectorCastOp + " " + sourceLlvm + " " +
+                innerReg + " to " + targetLlvm + "\n")
+            castResultReg = cReg
+            castDone = 1
+        } else {
+            abort("Error: [E_CAST_TYPE] a '" + innerType + "' cannot be cast to '" +
+                castTarget + "'; vector casts require matching f32/i32 lane counts")
+        }
+    }
     // Int -> Float
     if castDone == 0 and innerType == "Int" and castTarget == "Float" {
         output.append("  " + cReg + " = sitofp i64 " + innerReg + " to double\n")

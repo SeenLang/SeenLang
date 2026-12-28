@@ -5,6 +5,36 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.25.1] - 2026-12-28
+
+### Added
+
+- SIMD vector numeric casts: `f32xN as i32xN` truncates lane-wise (`fptosi`) and
+  `i32xN as f32xN` converts lane-wise (`sitofp`) for `N = 4, 8, 16`.
+  Mismatched lane counts or non-`f32`/`i32` pairs report `E_CAST_TYPE`.
+- SIMD vector bitcasts through `unsafe { transmute<T>(v) }` now lower to a
+  register `bitcast` for `f32xN`/`i32xN`, preserving every bit including `-0.0`.
+- Codegen-contract tests for vector casts/bitcasts, `f32x16` intrinsic coverage,
+  and tile-loop bounds-check hoisting.
+
+### Changed
+
+- Loop-nest fast versions that proved every access in range now omit the bounds
+  branch at codegen time instead of emitting a constant-folded check and dead
+  failure call. Fallback versions keep their runtime checks; out-of-range
+  accesses still trap with exit 134.
+- Documented the PGO toolchain requirements (`compiler-rt` profile runtime and
+  matching `llvm-profdata`) and exact instrument/train/merge/use flags. The
+  missing `libclang_rt.profile.a` link failure is an environment issue when the
+  clang installation lacks the profile runtime.
+- Documented the race-free batched-decode `parallel_for` pattern: mutable state
+  is per-iteration local state, immutable weights are module globals, and
+  per-sequence results combine through a synchronised `AtomicInt`. Added
+  `examples/batched_decode_parallel_for.seen`.
+- Release notes name only shipped Linux assets; the portable `linux-x64`
+  archive is used with `--target-cpu=x86-64-v3` instead of a separate
+  `linux-x64-v3` asset.
+
 ## [0.24.0] - 2026-12-21
 
 ### Added

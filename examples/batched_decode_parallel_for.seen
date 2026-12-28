@@ -1,0 +1,124 @@
+// Batched decoder with per-sequence mutable state under parallel_for.
+//
+// Race-free by construction:
+//   * Each parallel_for iteration runs decodeOne(seed, tokens), whose
+//     activations, logits and decode counters are locals owned by that
+//     iteration. No iteration can observe another iteration's mutable state.
+//   * The read-only model weights are immutable module globals read by the
+//     helper; they are never written.
+//   * The only shared mutable value is a synchronised AtomicInt whose
+//     fetchAdd combines each sequence's completed token count.
+//
+// This is the intended pattern for batched decode and other per-index
+// mutable work: capture immutable shared configuration, keep mutable state
+// local to the task (or behind a synchronised owner), and combine results
+// explicitly. See docs/concurrency.md.
+import sync.mod.{AtomicInt, MemoryOrder}
+
+@safe
+extern "C" fun expf(x: Float32) r: Float32
+@safe
+extern "C" fun seen_time_monotonic_nanos() r: Int
+
+let W_QKV: Array<Float32> = Array<Float32>(64 * 64, 0.015 as Float32)
+let W_MLP: Array<Float32> = Array<Float32>(64 * 64, 0.012 as Float32)
+
+fun matvec(out: Array<Float32>, w: Array<Float32>, x: Array<Float32>, rows: Int, cols: Int) {
+    var r = 0
+    while r < rows {
+        var acc: Float32 = 0.0 as Float32
+        var c = 0
+        while c < cols {
+            acc = acc + w[r * cols + c] * x[c]
+            c = c + 1
+        }
+        out[r] = acc
+        r = r + 1
+    }
+}
+
+fun softmax43(logits: Array<Float32>, n: Int) r: Float32 {
+    var maxv: Float32 = logits[0]
+    var i = 1
+    while i < n {
+        if logits[i] > maxv { maxv = logits[i] }
+        i = i + 1
+    }
+    var sum: Float32 = 0.0 as Float32
+    i = 0
+    while i < n {
+        let e = expf(logits[i] - maxv)
+        logits[i] = e
+        sum = sum + e
+        i = i + 1
+    }
+    let inv: Float32 = (1.0 as Float32) / sum
+    i = 0
+    while i < n {
+        logits[i] = logits[i] * inv
+        i = i + 1
+    }
+    return logits[0]
+}
+
+// One independent sequence. All mutable decode state is local to this call,
+// so concurrent calls with different seeds share nothing mutable.
+fun decodeOne(seed: Int, tokens: Int) r: Int {
+    var x = Array<Float32>(64, 0.25 as Float32)
+    var h = Array<Float32>(64, 0.0 as Float32)
+    var logits = Array<Float32>(43, 0.0 as Float32)
+    var t = 0
+    var sink: Float32 = 0.0 as Float32
+    while t < tokens {
+        matvec(h, W_QKV, x, 64, 64)
+        matvec(x, W_MLP, h, 64, 64)
+        var j = 0
+        while j < 43 {
+            logits[j] = x[j] - (j as Float32) * (0.05 as Float32)
+            j = j + 1
+        }
+        sink = sink + softmax43(logits, 43)
+        x[0] = (0.25 as Float32) + sink * (0.000001 as Float32) +
+            (seed as Float32) * 0.0001
+        t = t + 1
+    }
+    return tokens
+}
+
+fun main() {
+    let sequences = 8
+    let per = 20000
+    let expected = sequences * per
+
+    // Serial baseline: the same eight independent decodes on one thread.
+    let s0 = seen_time_monotonic_nanos()
+    var singleTotal = 0
+    var b = 0
+    while b < sequences {
+        singleTotal = singleTotal + decodeOne(b, per)
+        b = b + 1
+    }
+    let s1 = seen_time_monotonic_nanos()
+    let singleSec = ((s1 - s0) as Float) / 1000000000.0
+    let singleRate = (singleTotal as Float) / singleSec
+
+    // Batched parallel decode: one iteration per sequence, per-index mutable
+    // state is created inside decodeOne, results combined through AtomicInt.
+    let total = AtomicInt.create(0 as Int64).unwrap()
+    let p0 = seen_time_monotonic_nanos()
+    parallel_for index in 0..sequences {
+        let completed = decodeOne(index, per)
+        let _ = total.fetchAdd(completed as Int64, MemoryOrder.Relaxed).unwrap()
+    }
+    let p1 = seen_time_monotonic_nanos()
+    let parallelSec = ((p1 - p0) as Float) / 1000000000.0
+    let parallelTotal = total.load(MemoryOrder.Acquire).unwrap()
+    let parallelRate = (parallelTotal as Float) / parallelSec
+    let speedup = parallelRate / singleRate
+    println("single_total={singleTotal} single_sec={singleSec} single_tok_per_sec={singleRate}")
+    println("total={parallelTotal} sec={parallelSec} tok_per_sec={parallelRate} speedup={speedup}")
+    total.close()
+    if singleTotal != expected or parallelTotal != expected {
+        abort("batched decode token count mismatch")
+    }
+}

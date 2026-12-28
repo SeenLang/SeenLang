@@ -156,4 +156,4 @@ if [ "$RC" -ne 134 ]; then
     echo "FAIL: expected OOB trap exit 134, got $RC"
     exit 1
 fi
-echo "PASS: 0.25.0 codegen contracts (noalias/readonly, TBAA, fmuladd, global snapshots, align 32, push alignment, OOB trap 134)"
+echo "PASS: codegen contracts (noalias/readonly, TBAA, fmuladd, global snapshots, align 32, push alignment, OOB trap 134)"

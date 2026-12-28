@@ -615,6 +615,14 @@ emitTransmuteImpl — zero-cost type punning (bitcast / alloca+load)
 srcLlvmType/dstLlvmType: pre-resolved LLVM types from mapType()
 ///
 fun emitTransmuteImpl(output: StringBuilder, regBox: Array<Int>, srcReg: String, srcLlvmType: String, dstLlvmType: String) r: String {
+    if srcLlvmType == dstLlvmType { return srcReg }
+    // SIMD vectors are first-class LLVM values: a same-width bitcast is exact
+    // and keeps the lanes in registers instead of spilling through memory.
+    if srcLlvmType.startsWith("<") and dstLlvmType.startsWith("<") {
+        let tmVecReg = getNextRegFn(regBox)
+        output.append("  " + tmVecReg + " = bitcast " + srcLlvmType + " " + srcReg + " to " + dstLlvmType + "\n")
+        return tmVecReg
+    }
     // Same width reinterpret: use bitcast
     if srcLlvmType == "i64" and dstLlvmType == "double" {
         let tmResultReg = getNextRegFn(regBox)

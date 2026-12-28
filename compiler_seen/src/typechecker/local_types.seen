@@ -58,7 +58,7 @@ import typechecker.semantic_registry.{semanticRuntimeIntrinsicResult, semanticRa
 import typechecker.semantic_registry.{semanticBuiltinStaticMethodResult}
 import typechecker.semantic_registry.{semanticBuiltinGenericArity, semanticFutureType, semanticFuturePayload}
 import typechecker.gpu_annotations.{gpuFunctionStage}
-import simd.ir_types.{simdBuiltinLanes, simdMaskLanes}
+import simd.ir_types.{simdBuiltinLanes, simdBuiltinLane, simdMaskLanes}
 import simd.operation_types.{simdOperationArity, simdOperationResult, simdReturnsSelectedVector, simdReductionResult}
 import typechecker.ownership_rules.{conventionTransfersOwnership, ownershipPlacePath, placeRoot, placesOverlap, placeIsRoot}
 import typechecker.ownership_rules.{initializerArmCount, initializerArmAt, initializerArmDiverges, ownershipCastIsHandleView, ownershipCastProducesRawAddress}
@@ -8812,6 +8812,19 @@ fun localCheckCast(resolver: LocalTypeResolver, registry: SemanticDeclarationReg
     let target = localSourceIdentity(resolver.env, registry, named)
     if source == "" or target == "" or source == "Null" or source.contains("generic:") or
         target.contains("generic:") { return }
+    let sourceLanes = simdBuiltinLanes(source)
+    let targetLanes = simdBuiltinLanes(target)
+    if sourceLanes > 0 or targetLanes > 0 {
+        let sourceLane = simdBuiltinLane(source)
+        let targetLane = simdBuiltinLane(target)
+        let numericPair = (sourceLane == "Float32" and targetLane == "Int32") or
+            (sourceLane == "Int32" and targetLane == "Float32")
+        if source == target or (sourceLanes > 0 and sourceLanes == targetLanes and numericPair) { return }
+        localReportOperand(resolver, "E_CAST_TYPE", "a '" + typeRefDisplayText(source) +
+            "' cannot be cast to '" + typeRefDisplayText(target) +
+            "'; vector casts require matching lane counts and f32/i32 lanes", line, column)
+        return
+    }
     if localTypeIsWrapper(source) and source != target {
         let held = localCoreOptionPayload(source)
         if held != "" and localTypeIsRawNullable(target) and held == localRawNullablePayload(target) {

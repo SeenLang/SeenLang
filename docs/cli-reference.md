@@ -356,17 +356,49 @@ add a standalone formatter command.
 
 ## PGO Workflow
 
+PGO requires Linux x86-64 and a complete LLVM host toolchain: `opt`, `llc`,
+`clang`, and the compiler-rt profile runtime (`libclang_rt.profile-x86_64.a`)
+matching the active LLVM major version, plus a matching `llvm-profdata`. A
+missing profile runtime is an environment/link failure, not a compiler bug:
+clang reports the absent library when linking the instrumented executable.
+
+Check the toolchain before the first PGO build:
+
 ```bash
-seen compile prog.seen prog --release --lto=thin --pgo-generate
-./prog
+clang --version
+llvm-profdata --version
+PROFILE_RT="$(clang -print-resource-dir)/lib/linux/libclang_rt.profile-x86_64.a"
+test -r "$PROFILE_RT" || echo "install compiler-rt for this clang: missing $PROFILE_RT"
+```
+
+On Debian/Ubuntu the profile runtime comes from the matching `libclang-rt-<major>-dev`
+(or `compiler-rt`) package; on Arch it is shipped by the `clang`/`compiler-rt`
+packages with the installed LLVM. A clang built without compiler-rt, or a
+different LLVM major selected by `PATH`, fails at the link step before any
+profile is collected.
+
+Instrument, train, merge, and rebuild with one consistent compiler/toolchain:
+
+```bash
+# 1. Instrumented build (Seen IR, runtime objects, and ABI shims carry counters)
+seen compile prog.seen prog_gen --release --lto=thin --pgo-generate
+
+# 2. Train on the real workload; %p keeps concurrent runs separate
+LLVM_PROFILE_FILE="default_%p.profraw" ./prog_gen
+
+# 3. Merge raw profiles relative to the repository/working directory
 llvm-profdata merge -o default.profdata default_*.profraw
+
+# 4. Profile-use rebuild (same source, flags, and toolchain)
 seen compile prog.seen prog --release --lto=thin --pgo-use=default.profdata
 ```
 
 PGO modes require `--release`. Profile-use accepts only a canonical relative
 `.profdata` path and fails closed when it is missing or invalid. Select
 `--lto=full` for merged whole-program optimization or `--lto=thin` for bounded
-per-module ThinLTO; no mode silently falls back to the other.
+per-module ThinLTO; no mode silently falls back to the other. The compiler keys
+its optimizations, runtime objects, and merged-LTO cache on the profile bytes,
+so edit the profile and rebuild rather than reusing a profile-use cache entry.
 PGO and explicit `--lto` options currently require Linux x86-64. Plain native
 `--release` retains full merged optimization on eligible targets, including ARM64,
 without requesting that explicit-selection policy. Cross-target, object-manifest

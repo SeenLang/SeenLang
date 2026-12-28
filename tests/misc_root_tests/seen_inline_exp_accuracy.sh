@@ -31,6 +31,8 @@ fun main() {
         let y4 = simd_exp_f32x4(v4)
         let v8 = f32x8(xf, xf, xf, xf, xf, xf, xf, xf)
         let y8 = simd_exp_f32x8(v8)
+        let v16 = f32x16(xf, xf, xf, xf, xf, xf, xf, xf, xf, xf, xf, xf, xf, xf, xf, xf)
+        let y16 = simd_exp_f32x16(v16)
         let d = (0.0 - (i as Float) * 0.1)
         let yd = exp(d)
         let vd2 = f64x2(d, d)
@@ -39,9 +41,10 @@ fun main() {
         let yd4 = simd_exp_f64x4(vd4)
         let e4: Float32 = simd_extract_f32x4(y4, 2)
         let e8: Float32 = simd_extract_f32x8(y8, 5)
+        let e16: Float32 = simd_extract_f32x16(y16, 9)
         let ed2: Float = simd_extract_f64x2(yd2, 1)
         let ed4: Float = simd_extract_f64x4(yd4, 3)
-        if ys != e4 or ys != e8 {
+        if ys != e4 or ys != e8 or ys != e16 {
             println("MISMATCH_F32 {i}")
             abort("f32 mismatch")
         }
@@ -50,6 +53,19 @@ fun main() {
         println("F64X2 {i} {f64Bits(ed2)}")
         println("F64X4 {i} {f64Bits(ed4)}")
         i = i + 1
+    }
+    // 1b. Wider range [-100, 88] at 0.25 steps for f32x8 and f32x16.
+    var w = 0
+    while w <= 752 {
+        let xw = ((w as Float) * 0.25 - 100.0) as Float32
+        let w8 = simd_exp_f32x8(f32x8(xw, xw, xw, xw, xw, xw, xw, xw))
+        let w16 = simd_exp_f32x16(f32x16(xw, xw, xw, xw, xw, xw, xw, xw,
+            xw, xw, xw, xw, xw, xw, xw, xw))
+        let w8e: Float32 = simd_extract_f32x8(w8, 3)
+        let w16e: Float32 = simd_extract_f32x16(w16, 11)
+        println("WIDE8 {w} {f32Bits(w8e)}")
+        println("WIDE16 {w} {f32Bits(w16e)}")
+        w = w + 1
     }
     // 2. Edge cases: 0, -0, 1, -1, subnormal (-90), underflow (-110), overflow (90), +inf, -inf, NaN
     let zero: Float32 = 0.0 as Float32
@@ -155,6 +171,15 @@ for line in open(sys.argv[1]):
         if u > max_f64: max_f64 = u
         if u > 1:
             raise SystemExit(f"FAIL {tag} i={idx} x={x}: got {y!r}, ref {ref!r}, ulp={u}")
+    elif tag == "WIDE8" or tag == "WIDE16":
+        idx = int(parts[1])
+        y = bits_f32(int(parts[2]))
+        x = float(idx) * 0.25 - 100.0
+        ref = libm.expf(ctypes.c_float(x))
+        u = ulp_f32(y, ref)
+        if u > max_f32: max_f32 = u
+        if u > 1:
+            raise SystemExit(f"FAIL {tag} i={idx} x={x}: got {y!r}, ref {ref!r}, ulp={u}")
     else:
         edges[tag] = int(parts[1])
 
@@ -167,5 +192,5 @@ assert math.isinf(bits_f32(edges["EDGEOV"])) and bits_f32(edges["EDGEOV"]) > 0, 
 assert math.isinf(bits_f32(edges["EDGEPINF"])) and bits_f32(edges["EDGEPINF"]) > 0, edges
 assert bits_f32(edges["EDGENINF"]) == 0.0, edges
 assert edges["EDGENAN"] == "ok", edges
-print(f"PASS: inline exp accuracy verified (max_f32_ulp={max_f32}, max_f64_ulp={max_f64}, all edges exact)")
+print(f"PASS: inline exp accuracy verified for f32/f32x4/f32x8/f32x16/f64/f64x2/f64x4 (max_f32_ulp={max_f32}, max_f64_ulp={max_f64}, all edges exact)")
 PY

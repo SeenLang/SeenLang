@@ -69,6 +69,30 @@ Combine worker results through a synchronised global (`AtomicInt`, `Mutex`,
 `AsyncIntReduction`) or return them and combine after the loop. A function
 that keeps deliberate per-thread state writes it inside `unsafe { }`.
 
+### Batched decode with per-index mutable state
+
+For work that needs mutable state per sequence or per index, keep that state
+local to the task and capture only immutable shared inputs. Mutable arrays are
+not `Share`; attempting `parallel_for b in 0..8 { decode(b, state) }` with an
+outer mutable `state` is rejected with `E_CAPTURE_MUTABLE` by design.
+
+The race-free batched-decode pattern is in
+[`examples/batched_decode_parallel_for.seen`](../examples/batched_decode_parallel_for.seen):
+
+- each `parallel_for` iteration calls `decodeOne(seed, tokens)`, which allocates
+  its own activation, logit and counter arrays as locals — no other iteration
+  can access them;
+- the read-only model weights and configuration are immutable module globals
+  read inside the helper, never written;
+- per-sequence results are combined through a captured synchronised `AtomicInt`
+  (`fetchAdd`), a supported `Share` value with internal synchronization.
+
+This scales independent sequences across worker threads without any shared
+mutable array and is race-free by construction: mutations are either local to
+one iteration or mediated by the atomic. Use a synchronised channel or lock for
+larger per-sequence payloads; never try to capture an outer `Array` or mutable
+outer local directly.
+
 A call whose effects the checker cannot work out (a call through a function
 value, or into code that calls one) is `E_TASK_GLOBAL_WRITE` when the program
 has any code, in any module, that writes such a global outside `unsafe`:

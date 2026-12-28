@@ -118,8 +118,10 @@ the nondeterministic usage where allowed.
 - `parallel_for` supports compiler-generated immutable `Share` capture
   environments, with parent ownership retained until workers join. Arbitrary
   mutable outer-local captures and owned closure environments are unsupported;
-  use checked synchronization or explicit `Send` task state. See
-  [Concurrency](concurrency.md).
+  use per-iteration local state plus a synchronised result owner (`AtomicInt`,
+  `Mutex`, channel) or explicit `Send` task state, as in
+  [`examples/batched_decode_parallel_for.seen`](../examples/batched_decode_parallel_for.seen).
+  See [Concurrency](concurrency.md).
 - Nullable values generally use an Option box. `Link<T>?` uses a 64-bit
   link with zero representing null.
   [Nullable link example](../tests/memory/test_link_nullable.seen)
@@ -148,8 +150,10 @@ the nondeterministic usage where allowed.
 ## SIMD and GPU
 
 - Native SIMD coverage includes `f32x4`, `f32x8`, `f32x16`, `f64x2`, `f64x4`,
-  `f64x8`, `i32x4`, `i32x8`, and `i32x16`. Low-level vector load/store
-  builtins take raw addresses, not `(Array, offset)` arguments.
+  `f64x8`, `i32x4`, `i32x8`, and `i32x16`. Numeric casts convert matching
+  `f32xN`/`i32xN` lane pairs with `as`, and `transmute<T>` bitcasts them
+  exactly. Low-level vector load/store builtins take raw addresses, not
+  `(Array, offset)` arguments.
 - `--emit-glsl` emits inspectable shader/reflection artifacts and invokes
   `glslc` when available, but arbitrary Seen shader bodies are not guaranteed
   to translate faithfully. The generated host wrapper does not construct a
