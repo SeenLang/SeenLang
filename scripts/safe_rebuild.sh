@@ -3022,7 +3022,9 @@ run_stage1_acceptance_checks() {
     esac
 
     if [ "$acceptance_tier" = "verify" ]; then
-        acceptance_timeout=14400
+        # The verify surface grows with every regression group; keep the
+        # historical 4h default but let a loaded or larger suite raise it.
+        acceptance_timeout="${SEEN_ACCEPTANCE_TIMEOUT_SECS:-14400}"
     fi
 
     echo "Running ${acceptance_tier}-tier Stage-1 acceptance checks against $compiler_path..."
