@@ -33,7 +33,7 @@ prints one topic. The first line carries the compiler version, so a version
 bump must update both copies.
 
 <!-- seen-guide:begin -->
-Seen guide 0.26.0
+Seen guide 0.26.1
 
 ## overview
 Seen is a self-hosted systems language with an LLVM backend, always-on

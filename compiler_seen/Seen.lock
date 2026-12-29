@@ -3,5 +3,5 @@ manifest_sha256 = "93f3821513e3ce3c85a835963b2945ed03e14aee03daa90e34b237c07cb2f
 
 [root]
 name = "seen_compiler"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = []

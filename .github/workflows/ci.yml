@@ -41,7 +41,7 @@ jobs:
       - name: "Set up pinned Go"
         uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
         with:
-          go-version: "1.26.5"
+          go-version: "1.27.5"
           cache: false
       - name: "Provision required isolation and search tools"
         run: "scripts/provision_ci_host.sh"
@@ -107,7 +107,7 @@ jobs:
       - name: "Set up pinned Go"
         uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
         with:
-          go-version: "1.26.5"
+          go-version: "1.27.5"
           cache: false
       - name: "Provision required isolation and search tools"
         env:
@@ -191,7 +191,7 @@ jobs:
           ref: "${{ github.sha }}"
       - uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
         with:
-          go-version: "1.26.5"
+          go-version: "1.27.5"
           cache: false
       - run: "scripts/provision_ci_host.sh"
       - run: "sudo -n apt-get install --yes --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu"
@@ -241,7 +241,7 @@ jobs:
           ref: "${{ github.sha }}"
       - uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
         with:
-          go-version: "1.26.5"
+          go-version: "1.27.5"
           cache: false
       - run: "scripts/provision_ci_linux_arm64_host.sh"
       - uses: "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
@@ -293,7 +293,7 @@ jobs:
           ref: "${{ github.sha }}"
       - uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
         with:
-          go-version: "1.26.5"
+          go-version: "1.27.5"
           cache: false
       - run: "scripts/provision_ci_host.sh"
       - run: "sudo -n apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64"
@@ -388,7 +388,7 @@ jobs:
       - name: "Set up pinned Go"
         uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
         with:
-          go-version: "1.26.5"
+          go-version: "1.27.5"
           cache: false
       - name: "Provision required isolation and search tools"
         run: "scripts/provision_ci_host.sh"

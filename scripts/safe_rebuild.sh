@@ -2091,8 +2091,16 @@ configure_adaptive_rebuild_workers() {
     [ "$max_jobs" -le "$task_jobs" ] || max_jobs=$task_jobs
     # Regression scripts (acceptance) budget memory per group for serial
     # compiles; only the build tiers default to the measured worker budget.
+    # Full/verify tiers with serial acceptance (SCOPE_TASK_GROUPS == 1) must
+    # stay within the 24-task scope (12 + 4 * 3 = 24) so serial-envelope
+    # acceptance entries are not deferred as INCOMPLETE.
     local default_jobs=$max_jobs
-    [ -z "${REGRESSION_SCRIPT:-}" ] || default_jobs=1
+    if [ -n "${REGRESSION_SCRIPT:-}" ]; then
+        default_jobs=1
+    elif [ "$SCOPE_TASK_GROUPS" -eq 1 ] &&
+        { [ "$REBUILD_TIER" = "full" ] || [ "$REBUILD_TIER" = "verify" ]; }; then
+        [ "$default_jobs" -le 3 ] || default_jobs=3
+    fi
     local jobs=${SEEN_JOBS:-$default_jobs}
     local opt_jobs=${SEEN_OPT_JOBS:-$jobs}
     if [ "$jobs" -gt "$max_jobs" ]; then

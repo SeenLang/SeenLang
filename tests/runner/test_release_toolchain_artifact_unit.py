@@ -92,6 +92,28 @@ class Tests(unittest.TestCase):
                     root, root / "toolchain.tar.gz", COMMIT, TREE, BASELINE
                 )
 
+    def test_optional_v3_compiler_roundtrips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            source = base / "source"
+            destination = base / "destination"
+            source.mkdir()
+            destination.mkdir()
+            fixture(source)
+            v3 = source / "compiler_seen/target/seen-x86-64-v3"
+            v3.write_bytes(b"portable v3 compiler\n")
+            v3.chmod(0o755)
+            archive = base / "toolchain-with-v3.tar.gz"
+            release_toolchain.create_archive(source, archive, COMMIT, TREE, BASELINE)
+            release_toolchain.validate_archive(archive, COMMIT, TREE, BASELINE, destination)
+            self.assertEqual(
+                (destination / "compiler_seen/target/seen-x86-64-v3").read_bytes(),
+                b"portable v3 compiler\n",
+            )
+            self.assertTrue(
+                (destination / "compiler_seen/target/seen-x86-64-v3").stat().st_mode & 0o111
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

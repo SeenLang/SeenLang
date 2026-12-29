@@ -3,5 +3,5 @@ manifest_sha256 = "8fcf4e18ad6c505236aeb1be7cc4be412ac574c09c5e0395024859b927595
 
 [root]
 name = "seenlang"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = []

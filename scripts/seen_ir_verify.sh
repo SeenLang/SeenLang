@@ -15,12 +15,19 @@ if [ $# -eq 0 ]; then
     exit 1
 fi
 
+LLVM_AS="llvm-as"
+if [ -n "${SEEN_LLVM_BIN:-}" ] && [ -x "${SEEN_LLVM_BIN}/llvm-as" ]; then
+    LLVM_AS="${SEEN_LLVM_BIN}/llvm-as"
+elif [ -n "${LLVM_BIN:-}" ] && [ -x "${LLVM_BIN}/llvm-as" ]; then
+    LLVM_AS="${LLVM_BIN}/llvm-as"
+fi
+
 for ll in "$@"; do
     if [ ! -f "$ll" ]; then
         continue
     fi
     ERRFILE=$(mktemp "${TMPDIR:-/tmp}/seen_verify_XXXXXX.err")
-    if ! llvm-as "$ll" -o /dev/null 2>"$ERRFILE"; then
+    if ! "$LLVM_AS" "$ll" -o /dev/null 2>"$ERRFILE"; then
         echo "STRUCTURAL ERROR in $ll:"
         cat "$ERRFILE"
         ERRORS=$((ERRORS + 1))

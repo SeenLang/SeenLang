@@ -390,6 +390,11 @@ bash "$REPO_ROOT/tests/misc_root_tests/seen_memory_guard_fail_closed.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_low_task_helper_serialization.sh"
 bash "$REPO_ROOT/tests/misc_root_tests/seen_rebuild_builder_selection.sh"
 
+if [ -d "$REPO_ROOT/packages" ]; then
+    echo "Prebuild gates: native foreign-symbol inventory..."
+    python3 "$SCRIPT_DIR/check_native_inventory.py" --root "$REPO_ROOT" --check "$REPO_ROOT/docs/architecture/native-inventory.json"
+fi
+
 echo "Prebuild gates: reference-count header words match between runtime and codegen..."
 bash "$REPO_ROOT/tests/misc_root_tests/seen_rc_header_sync.sh"
 

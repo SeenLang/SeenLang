@@ -5,6 +5,23 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.1] - 2026-12-29
+
+### Added
+- `seen-0.26.1-linux-x64-v3.tar.gz` (x86-64-v3/AVX2 Linux release archive) is now bundled via optional `compiler-v3` in `scripts/release_toolchain_artifact.py` and shipped alongside `linux-x64`, `macos-arm64`, and `windows-x64`.
+
+### Changed
+- Upgraded Go toolchain baseline for `seen-pkg` and release workflows to Go 1.27.5 (`go 1.27`).
+- Certified local builds and release verification directly on LLVM 23.1.7 without requiring an LLVM 21 shim.
+- `scripts/seen_prebuild_gates.sh` now runs `scripts/check_native_inventory.py --check` whenever `packages/` is present so native foreign-symbol inventory drift fails immediately in prebuild gates.
+
+### Fixed
+- `compiler_seen/src/main_compiler.seen`: `resolveLlvmTool` now prioritizes `SEEN_LLVM_BIN` and `LLVM_BIN` ahead of `PATH`, and resolves sibling tools (`llc`, `llvm-link`, `lli`) from the same directory as `opt` to prevent cross-version LLVM tool mixing (`f0x` hex-float / `llvm.coro.end` ABI mismatches). `packageCompatibilityManifestPath` also honors `SEEN_COMPATIBILITY_MANIFEST`.
+- `scripts/seen_ir_verify.sh`: resolves `llvm-as` from `SEEN_LLVM_BIN`/`LLVM_BIN` before `PATH`.
+- `scripts/safe_rebuild.sh`: caps default worker budget to `SEEN_JOBS=3` on `full`/`verify` tiers with serial acceptance (`SCOPE_TASK_GROUPS == 1`) so the outer scope stays within the 24-task cgroup envelope instead of deferring serial-envelope entries as `INCOMPLETE`.
+- `scripts/verify_release_cpu_baseline.sh`: accepts Go 1.27's runtime-dispatched `internal/runtime/gc/scan.expandAVX512_*` symbols when `seen-pkg` is compiled with `GOAMD64=v1`.
+- `tests/misc_root_tests/seen_release_install_payload.sh`: resolves `packages/` via `SEEN_PACKAGES_ROOT` or the repository common git dir in clean worktrees.
+
 ## [0.26.0] - 2026-12-28
 
 ### Added

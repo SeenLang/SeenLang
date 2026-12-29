@@ -67,7 +67,18 @@ stage_project() {
     printf '{}' > "$project/input.json"
     # The CUDA and BFloat16 surfaces are the seen/cuda and seen/inference packages (0.24), consumed from the
     # checkout as an installed compiler's user would consume a path package.
-    printf 'manifest-version = 1\n[project]\nname = "installed_payload_fixture"\nversion = "0.0.0"\nlanguage = "en"\n[dependencies]\nseen_compute = { path = "%s/packages/seen_compute" }\nseen_inference = { path = "%s/packages/seen_inference" }\nseen_cuda = { path = "%s/packages/seen_cuda" }\n[package-grants]\n"seen/compute" = ["unsafe"]\n"seen/inference" = ["unsafe"]\n"seen/cuda" = ["ffi", "unsafe"]\n' "$ROOT_DIR" "$ROOT_DIR" "$ROOT_DIR" > "$project/Seen.toml"
+    local packages_root="${SEEN_PACKAGES_ROOT:-$ROOT_DIR/packages}"
+    if [ ! -d "$packages_root/seen_compute" ]; then
+        local common_git_dir=""
+        common_git_dir="$(git -C "$ROOT_DIR" rev-parse --git-common-dir 2>/dev/null || true)"
+        if [ -n "$common_git_dir" ]; then
+            common_git_dir="$(cd -P -- "$ROOT_DIR" && cd -P -- "$common_git_dir/.." && pwd -P)"
+            if [ -d "$common_git_dir/packages/seen_compute" ]; then
+                packages_root="$common_git_dir/packages"
+            fi
+        fi
+    fi
+    printf 'manifest-version = 1\n[project]\nname = "installed_payload_fixture"\nversion = "0.0.0"\nlanguage = "en"\n[dependencies]\nseen_compute = { path = "%s/seen_compute" }\nseen_inference = { path = "%s/seen_inference" }\nseen_cuda = { path = "%s/seen_cuda" }\n[package-grants]\n"seen/compute" = ["unsafe"]\n"seen/inference" = ["unsafe"]\n"seen/cuda" = ["ffi", "unsafe"]\n' "$packages_root" "$packages_root" "$packages_root" > "$project/Seen.toml"
 }
 run_worker() {
     local selected_prefix=$1 project=$2 mode=$3

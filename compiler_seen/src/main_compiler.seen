@@ -2950,7 +2950,7 @@ fun removePathIfExists(path: String) r: Void {
 }
 
 fun packageClientExpectedVersion() r: String {
-    return "0.26.0"
+    return "0.26.1"
 }
 
 fun packageCompatibilityExpectedInputs() r: CompatibilityReleaseInputs {
@@ -3049,6 +3049,10 @@ fun packageCompatibilityContext() r: OperationContext {
 }
 
 fun packageCompatibilityManifestPath() r: String {
+    let overrideManifest = getOrDefault("SEEN_COMPATIBILITY_MANIFEST", "")
+    if overrideManifest != "" and exists(overrideManifest) {
+        return overrideManifest
+    }
     let compilerRoot = getCompilerRoot()
     if compilerRoot != "" {
         let checkoutManifest = compilerRoot +
@@ -17283,14 +17287,6 @@ fun resolveLlvmToolFromDir(dir: String, tool: String) r: String {
 }
 
 fun resolveLlvmTool(tool: String) r: String {
-    let pathResult: CommandResult = runCommand("command -v " + tool + " 2>/dev/null")
-    if commandWasSuccessful(pathResult) {
-        let resolvedPath = pathResult.output.trim()
-        if resolvedPath != "" {
-            return resolvedPath
-        }
-    }
-
     let seenLlvmBinResult: CommandResult = runCommand("printf '%s' \"$SEEN_LLVM_BIN\"")
     if commandWasSuccessful(seenLlvmBinResult) {
         let seenLlvmBin = seenLlvmBinResult.output.trim()
@@ -17309,6 +17305,14 @@ fun resolveLlvmTool(tool: String) r: String {
         }
     }
 
+    let pathResult: CommandResult = runCommand("command -v " + tool + " 2>/dev/null")
+    if commandWasSuccessful(pathResult) {
+        let resolvedPath = pathResult.output.trim()
+        if resolvedPath != "" {
+            return resolvedPath
+        }
+    }
+
     let homebrewArmTool = resolveLlvmToolFromDir("/opt/homebrew/opt/llvm/bin", tool)
     if homebrewArmTool != "" {
         return homebrewArmTool
@@ -17318,6 +17322,17 @@ fun resolveLlvmTool(tool: String) r: String {
         return homebrewIntelTool
     }
     return ""
+}
+
+fun resolveLlvmToolSibling(primaryTool: String, tool: String) r: String {
+    if primaryTool != "" and primaryTool.startsWith("/") {
+        let primaryDir = getSourceDir(primaryTool)
+        let sibling = resolveLlvmToolFromDir(primaryDir, tool)
+        if sibling != "" {
+            return sibling
+        }
+    }
+    return resolveLlvmTool(tool)
 }
 
 fun llvmToolCommandForGeneratedScript(resolvedTool: String, tool: String) r: String {
@@ -20568,8 +20583,8 @@ fun compileCommandWithAllOptions(inputFile: String, outputFile: String, profile:
         }
     }
     let llvmOptTool = resolveLlvmTool("opt")
-    let llvmLlcTool = resolveLlvmTool("llc")
-    let llvmLinkTool = resolveLlvmTool("llvm-link")
+    let llvmLlcTool = resolveLlvmToolSibling(llvmOptTool, "llc")
+    let llvmLinkTool = resolveLlvmToolSibling(llvmOptTool, "llvm-link")
     let llvmOptScriptTool = llvmToolCommandForGeneratedScript(llvmOptTool,
         "opt")
 
@@ -21804,13 +21819,25 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println("  [Pass 2] Complete")
     }
 
+    let optTool = resolveLlvmTool("opt")
+    if optTool == "" {
+        println("error: opt was not found; the JIT needs it to prepare the module")
+        return 1
+    }
+    let jitLinkTool = resolveLlvmToolSibling(optTool, "llvm-link")
+    let jitLliTool = resolveLlvmToolSibling(optTool, "lli")
+
     // Merge all .ll files with llvm-link
     var mergedFile = jitWorkRoot + "/seen_jit_merged.ll"
     if llFiles.length() == 1 {
         // Single module -- use directly (no cp needed)
         mergedFile = llFiles[0]
     } else {
-        var linkCmd = "llvm-link -S "
+        var linkBin = "llvm-link"
+        if jitLinkTool != "" {
+            linkBin = mainCompilerShellQuote(jitLinkTool)
+        }
+        var linkCmd = linkBin + " -S "
         var li = 0
         while li < llFiles.length() {
             linkCmd = linkCmd + mainCompilerShellQuote(llFiles[li]) + " "
@@ -21833,11 +21860,6 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     // module as a whole: the AOT link discards them the same way, and an
     // unused wrapper must not demand a symbol this program never calls.
     let prunedFile = jitWorkRoot + "/seen_jit_pruned.ll"
-    let optTool = resolveLlvmTool("opt")
-    if optTool == "" {
-        println("error: opt was not found; the JIT needs it to prepare the module")
-        return 1
-    }
     let pruneResult: CommandResult = runCommand(optTool + " -passes=globaldce -S " +
         mainCompilerShellQuote(mergedFile) + " -o " + mainCompilerShellQuote(prunedFile))
     if not commandWasSuccessful(pruneResult) {
@@ -21845,7 +21867,11 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println(pruneResult.output)
         return 1
     }
-    let execCmd = "lli --jit-kind=orc --dlopen=" +
+    var lliBin = "lli"
+    if jitLliTool != "" {
+        lliBin = mainCompilerShellQuote(jitLliTool)
+    }
+    let execCmd = lliBin + " --jit-kind=orc --dlopen=" +
         mainCompilerShellQuote(jitRt) + " " +
         mainCompilerShellQuote(prunedFile)
     // Program output flows directly to terminal via runProgram (posix_spawn).
@@ -21937,7 +21963,7 @@ fun runScriptCommand(inputFile: String, useAot: Bool, verbose: Bool,
 }
 
 fun seenCompilerVersion() r: String {
-    return "0.26.0"
+    return "0.26.1"
 }
 
 fun printVersion() r: Void {

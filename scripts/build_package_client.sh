@@ -112,7 +112,7 @@ if [[ -z "$GO_BIN" ]]; then
 fi
 if [[ -z "$GO_BIN" || ! -x "$GO_BIN" ]]; then
     echo "Error: Go is required to build the Seen package client." >&2
-    echo "Set SEEN_GO to a Go 1.26 executable." >&2
+    echo "Set SEEN_GO to a Go 1.27 executable." >&2
     exit 1
 fi
 if [[ ! "$VMEM_KB" =~ ^[0-9]+$ ]] || [[ "$VMEM_KB" -lt 524288 ]] ||

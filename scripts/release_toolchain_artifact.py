@@ -28,6 +28,10 @@ FILES = {
     "package-client": ("compiler_seen/target/seen-pkg", 64 * 1024 * 1024, 0o755),
     "full-release.stamp": ("target/seen-build/full-release.stamp", 64 * 1024, 0o644),
 }
+OPTIONAL_FILES = {
+    "compiler-v3": ("compiler_seen/target/seen-x86-64-v3", 256 * 1024 * 1024, 0o755),
+}
+ALL_FILES = {**FILES, **OPTIONAL_FILES}
 ARCHIVE_PREFIX = "release-toolchain"
 MANIFEST_NAME = f"{ARCHIVE_PREFIX}/manifest.json"
 
@@ -84,6 +88,19 @@ def source_files(root: Path, commit: str, tree: str, baseline: str) -> dict[str,
             fail(f"release toolchain input is not executable: {relative}")
         result[name] = path
 
+    for name, (relative, maximum, mode) in OPTIONAL_FILES.items():
+        path = root / relative
+        if not path.exists() and not path.is_symlink():
+            continue
+        if path.is_symlink() or not path.is_file():
+            fail(f"release toolchain optional input is unsafe: {relative}")
+        size = path.stat().st_size
+        if size < 1 or size > maximum:
+            fail(f"release toolchain optional input size is invalid: {relative}")
+        if mode == 0o755 and not os.access(path, os.X_OK):
+            fail(f"release toolchain optional input is not executable: {relative}")
+        result[name] = path
+
     stamp = parse_stamp(result["full-release.stamp"])
     required = {
         "stamp_version", "commit", "tree", "compiler_sha256",
@@ -106,7 +123,7 @@ def manifest_for(paths: dict[str, Path], commit: str, tree: str, baseline: str) 
     files = {
         name: {
             "bytes": path.stat().st_size,
-            "mode": FILES[name][2],
+            "mode": ALL_FILES[name][2],
             "sha256": hash_file(path),
         }
         for name, path in sorted(paths.items())
@@ -139,7 +156,7 @@ def create_archive(root: Path, output: Path, commit: str, tree: str, baseline: s
                     for name, path in sorted(paths.items()):
                         info = tarfile.TarInfo(f"{ARCHIVE_PREFIX}/{name}")
                         info.size = path.stat().st_size
-                        info.mode = FILES[name][2]
+                        info.mode = ALL_FILES[name][2]
                         info.mtime = info.uid = info.gid = 0
                         with path.open("rb") as source:
                             archive.addfile(info, source)
@@ -186,17 +203,21 @@ def verify_manifest(value: dict[str, object], commit: str, tree: str, baseline: 
     ):
         fail("release toolchain manifest identity does not match the requested release")
     files = value["files"]
-    if not isinstance(files, dict) or set(files) != set(FILES):
+    if (
+        not isinstance(files, dict)
+        or not set(FILES).issubset(files)
+        or not set(files).issubset(ALL_FILES)
+    ):
         fail("release toolchain manifest file set is invalid")
     for name, metadata in files.items():
         if not isinstance(metadata, dict) or set(metadata) != {"bytes", "mode", "sha256"}:
             fail(f"release toolchain metadata is malformed: {name}")
-        maximum = FILES[name][1]
+        maximum = ALL_FILES[name][1]
         if (
             isinstance(metadata["bytes"], bool)
             or not isinstance(metadata["bytes"], int)
             or not 1 <= metadata["bytes"] <= maximum
-            or metadata["mode"] != FILES[name][2]
+            or metadata["mode"] != ALL_FILES[name][2]
             or not isinstance(metadata["sha256"], str)
             or not SHA256.fullmatch(metadata["sha256"])
         ):
@@ -215,15 +236,18 @@ def validate_archive(
         fail("release toolchain archive is missing or unsafe")
     with tarfile.open(archive_path, mode="r:gz") as archive:
         members = archive.getmembers()
-        expected = {MANIFEST_NAME, *(f"{ARCHIVE_PREFIX}/{name}" for name in FILES)}
         names = [member.name for member in members]
-        if len(names) != len(set(names)) or set(names) != expected:
+        if len(names) != len(set(names)) or MANIFEST_NAME not in names:
             fail("release toolchain archive entry set is invalid")
         for member in members:
             if not member.isfile() or member.issym() or member.islnk():
                 fail(f"release toolchain archive entry is unsafe: {member.name}")
         manifest_member = next(member for member in members if member.name == MANIFEST_NAME)
         metadata = verify_manifest(load_manifest(archive, manifest_member), commit, tree, baseline)
+        declared_files = sorted(metadata.keys())
+        expected = {MANIFEST_NAME, *(f"{ARCHIVE_PREFIX}/{name}" for name in declared_files)}
+        if set(names) != expected:
+            fail("release toolchain archive entry set is invalid")
 
         staging: Path | None = None
         try:
@@ -234,7 +258,8 @@ def validate_archive(
                     fail("release toolchain staging directory is unsafe")
                 staging_parent.mkdir(parents=True, exist_ok=True)
                 staging = Path(tempfile.mkdtemp(prefix="release-toolchain.", dir=staging_parent))
-            for name, (_relative, maximum, expected_mode) in FILES.items():
+            for name in declared_files:
+                _relative, maximum, expected_mode = ALL_FILES[name]
                 member = archive.getmember(f"{ARCHIVE_PREFIX}/{name}")
                 expected_metadata = metadata[name]
                 if member.size != expected_metadata["bytes"] or member.size > maximum:
@@ -260,7 +285,8 @@ def validate_archive(
                 if destination is not None:
                     destination.chmod(expected_mode)
             if install_root is not None and staging is not None:
-                for name, (relative, _maximum, _mode) in FILES.items():
+                for name in declared_files:
+                    relative, _maximum, _mode = ALL_FILES[name]
                     destination = install_root / relative
                     if destination.parent.is_symlink():
                         fail(f"release toolchain destination is unsafe: {relative}")

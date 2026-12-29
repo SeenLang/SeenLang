@@ -84,7 +84,7 @@ go_package_client_avx512_is_runtime_dispatched() {
 
     awk '
         function allowed(name) {
-            if (name ~ /^expandAVX512_[0-9]+$/) return 1
+            if (name ~ /^(internal\/runtime\/gc\/scan\.)?expandAVX512_[0-9]+(\.abi0)?$/) return 1
             if (name ~ /^internal\/runtime\/gc\/scan\.(FilterNilAVX512\.abi0|scanSpanPackedAVX512\.abi0)$/) return 1
             if (name == "runtime.asyncPreempt.abi0") return 1
             if (name == "hash/crc32.ieeeCLMUL.abi0") return 1
