@@ -18,7 +18,7 @@ FIXTURES="$ROOT_DIR/tests/expanded_gate_0_accelerator_certification/cpu_isolatio
 PROBE="$FIXTURES/probe_evidence.py"
 printf '[]\n' > "$TMP_DIR/checks.json"
 # Bound every raw trace/file; retain actual evidence on success and failure.
-ulimit -S -f 65536
+ulimit -S -f 524288
 record() {
     local name=$1 status=$2 execution=$3 classification=$4 detail=$5
     shift 5

@@ -15,7 +15,7 @@ TMP_DIR="$(mktemp -d "${SEEN_ARTIFACT_ROOT:?}/p0-accel-b.XXXXXX")"
 # No child scope or serializer attestation is forged; each entry rebinds itself.
 export SEEN_KEEP_TMP=1
 ulimit -c 0
-ulimit -S -f 65536
+ulimit -S -f 524288
 printf '[]\n' > "$TMP_DIR/checks.json"
 record() {
     local name=$1 status=$2 execution=$3 classification=$4 required=$5 detail=$6

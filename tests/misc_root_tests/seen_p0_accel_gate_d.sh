@@ -17,7 +17,7 @@ source "$ROOT_DIR/scripts/compiled_fixture_support.sh"
 # Only reuse the explicit-native compilation helper, never software ICD setup.
 source "$ROOT_DIR/scripts/vulkan_reference_fixture_support.sh"
 export SEEN_KEEP_TMP=1
-ulimit -S -f 65536
+ulimit -S -f 524288
 CHECKER="$ROOT_DIR/tests/expanded_gate_0_accelerator_certification/hardware_evidence.py"
 printf '[]\n' > "$TMP_DIR/checks.json"
 record() {

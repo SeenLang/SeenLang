@@ -15,7 +15,7 @@ COLLECTOR="$ROOT_DIR/tests/expanded_gate_0_accelerator_certification/runtime_chi
 # the real inherited capped cgroup and the compiler's serializer attestation.
 export SEEN_KEEP_TMP=1
 ulimit -c 0
-ulimit -S -f 65536
+ulimit -S -f 524288
 printf '[]\n' > "$TMP_DIR/checks.json"
 # Publish before launching any child work: SIGKILL/cgroup teardown cannot run
 # finish(), so these breadcrumbs must not depend on the aggregate EXIT trap.
