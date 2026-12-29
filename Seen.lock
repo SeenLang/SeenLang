@@ -1,5 +1,5 @@
 version = 2
-manifest_sha256 = "8fcf4e18ad6c505236aeb1be7cc4be412ac574c09c5e0395024859b927595ee0"
+manifest_sha256 = "056c2b4f67628ee402b60c2a05b2cbf7f1f56f36ca25e15dd8a899634cedac68"
 
 [root]
 name = "seenlang"

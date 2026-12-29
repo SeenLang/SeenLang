@@ -1,5 +1,5 @@
 version = 2
-manifest_sha256 = "93f3821513e3ce3c85a835963b2945ed03e14aee03daa90e34b237c07cb2f1fc"
+manifest_sha256 = "56cf34a8053883b109e4b47b52dbc0876278c83750d12a54f73b9f69167e28de"
 
 [root]
 name = "seen_compiler"
