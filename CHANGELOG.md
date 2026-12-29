@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/seen_prebuild_gates.sh` now runs `scripts/check_native_inventory.py --check` whenever `packages/` is present so native foreign-symbol inventory drift fails immediately in prebuild gates.
 
 ### Fixed
-- `compiler_seen/src/main_compiler.seen`: `resolveLlvmTool` now prioritizes `SEEN_LLVM_BIN` and `LLVM_BIN` ahead of `PATH`, and resolves sibling tools (`llc`, `llvm-link`, `lli`) from the same directory as `opt` to prevent cross-version LLVM tool mixing (`f0x` hex-float / `llvm.coro.end` ABI mismatches). `packageCompatibilityManifestPath` also honors `SEEN_COMPATIBILITY_MANIFEST`.
+- `compiler_seen/src/main_compiler.seen`: `resolveLlvmTool` now prioritizes `SEEN_LLVM_BIN` and `LLVM_BIN` ahead of `PATH`, and resolves sibling tools (`llc`, `llvm-link`, `lli`) from the same directory as `opt` to prevent cross-version LLVM tool mixing (`f0x` hex-float / `llvm.coro.end` ABI mismatches). `packageCompatibilityManifestPath` also honors `SEEN_COMPATIBILITY_MANIFEST`, and `seen check` bypasses the incremental result cache when `SEEN_TRACE_BUILD`/`SEEN_BUILD_TRACE` is set so build traces are always emitted.
 - `scripts/seen_ir_verify.sh`: resolves `llvm-as` from `SEEN_LLVM_BIN`/`LLVM_BIN` before `PATH`.
 - `scripts/safe_rebuild.sh`: caps default worker budget to `SEEN_JOBS=3` on `full`/`verify` tiers with serial acceptance (`SCOPE_TASK_GROUPS == 1`) so the outer scope stays within the 24-task cgroup envelope instead of deferring serial-envelope entries as `INCOMPLETE`.
 - `scripts/verify_release_cpu_baseline.sh`: accepts Go 1.27's runtime-dispatched `internal/runtime/gc/scan.expandAVX512_*` symbols when `seen-pkg` is compiled with `GOAMD64=v1`.
