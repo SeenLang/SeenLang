@@ -6401,6 +6401,7 @@
       "name": "seen_time_monotonic_nanos",
       "abi": "C",
       "sources": [
+        "compiler_seen/src/main_compiler.seen",
         "packages/seen_inference/src/simd_memory.seen",
         "seen_std/src/async/structured.seen",
         "seen_std/src/determinism/policy.seen",
