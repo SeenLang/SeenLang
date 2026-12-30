@@ -57,6 +57,11 @@ fun buildMethodAttrsImpl(methods: Array<FunctionNode>, methodIdx: Int,
     if methodHasDecoratorImpl(methods, methodIdx, "always_inline") == 1 {
         methodAttrs = " alwaysinline"
     }
+    if methodHasDecoratorImpl(methods, methodIdx, "inline") == 1 and
+        not methodAttrs.contains("alwaysinline") and
+        not methodAttrs.contains("noinline") {
+        methodAttrs = methodAttrs + " inlinehint"
+    }
     if methodHasDecoratorImpl(methods, methodIdx, "hot") == 1 {
         methodAttrs = methodAttrs + " hot"
     }

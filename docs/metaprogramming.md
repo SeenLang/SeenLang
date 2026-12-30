@@ -73,7 +73,9 @@ Decorators use `@name` or `@name(arguments)` syntax. Active compiler paths use,
 among others:
 
 - `@async` for LLVM coroutines
-- `@inline` and `@always_inline` for function attributes
+- `@always_inline` emits LLVM `alwaysinline` (forces inlining regardless of cost threshold; `inline fun` also emits `alwaysinline`)
+- `@inline` emits LLVM `inlinehint` (advisory inline hint to the optimizer; overridden by `@always_inline` or `@noinline`)
+- Near-miss misspellings of known decorators (one edit away, e.g. `@alwaysinline`, `@inlin`, `@fastmath`) are rejected with `E_SYNTAX` suggesting the intended decorator; unrelated unknown decorators remain allowed as user metadata markers.
 - `@intrinsic("llvm.name")` for compiler-recognized LLVM intrinsics
 - `@compute(workgroup: 64)` for experimental compute-shader extraction
 - `@test` as test metadata

@@ -5,6 +5,15 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.26.2] - 2026-12-30
+
+### Fixed
+- **SIMD integer vector shifts and bitwise operators (`i32x4` / `i32x8` / `i32x16`)**: `<<` and `>>` now lower to vector `shl` / `ashr` with lane-wise `& 31` masking for both vector shift amounts (`i32x8 << i32x8`) and scalar shift amounts (`i32x8 << 2`), fixing invalid scalar `i64` IR emission (`core.003c.invalid`) in `compiler_seen/src/codegen/ir_binary_expr.seen` and `compiler_seen/src/typechecker/local_types.seen`. Vector `&`, `|`, `^` are also lowered directly.
+- **Inline decorator contract (`@always_inline` / `@inline`)**: `@inline` now emits LLVM `inlinehint` on both free functions and class methods (`@always_inline` continues to emit `alwaysinline`), `"linear"` was added to the near-miss decorator suggestion list, and `docs/metaprogramming.md` documents the exact lowering and typo diagnostics.
+- **SIMD type inference (`simd_shuffle_f32x16` and `simd_extract_f32x8`)**: `local_types.seen` now infers the return types of `simd_shuffle_<vec>` and `simd_extract_<vec>` without requiring explicit type annotations or failing with `E_OWNERSHIP_TYPE_UNRESOLVED`.
+- **Duplicate binding diagnostics**: `E_BINDING_DUPLICATE` now includes the line and column of the first definition in the same scope.
+- **PGO documentation**: `docs/cli-reference.md` explicitly documents the host `compiler-rt` / `libclang_rt.profile.a` prerequisite next to `--pgo-generate`.
+
 ## [0.26.1] - 2026-12-29
 
 ### Added

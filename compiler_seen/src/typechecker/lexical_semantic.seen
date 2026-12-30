@@ -5965,8 +5965,14 @@ fun semanticCheckBlockStatements(result: LexicalSemanticResult, registry: Semant
                 identity, statement.kind == "Var" or
                     statement.kind == "UiState", file, statement.line,
                 statement.column) {
-                result.addError("E_BINDING_DUPLICATE", "duplicate binding '" +
-                    statement.variableName + "' in this scope", file,
+                let prevIdx = bindings.lookupInCurrentScopeIndex(statement.variableName)
+                var dupMsg = "duplicate binding '" + statement.variableName + "' in this scope"
+                if prevIdx >= 0 and bindings.lines[prevIdx] > 0 {
+                    dupMsg = dupMsg + " (first defined at line " +
+                        bindings.lines[prevIdx].toString() + ", column " +
+                        bindings.columns[prevIdx].toString() + ")"
+                }
+                result.addError("E_BINDING_DUPLICATE", dupMsg, file,
                     statement.line, statement.column)
             }
             // `var x = place` binds a rebindable borrow of the place (design

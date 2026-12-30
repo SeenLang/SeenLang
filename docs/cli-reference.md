@@ -51,7 +51,7 @@ Common options:
 | `-g` / `--debug` | Emit Seen source-level debug information (functions, lines, parameters, locals) for modules, runtime and ABI shims; with `--fast`, build at `-O0` without forced inlining. See [Debugging Seen Programs](tooling.md#debugging-seen-programs) |
 | `--coverage` | Emit LLVM coverage instrumentation |
 | `--instrumentation-report <path>` | Write canonical source/compile/hardware evidence JSON |
-| `--pgo-generate` | Build with profile-generation instrumentation |
+| `--pgo-generate` | Build with profile-generation instrumentation (requires host `compiler-rt` / `libclang_rt.profile.a` matching `clang`; not bundled in the portable tarball) |
 | `--pgo-use=<path>` | Use a merged PGO profile |
 | `--ml-log=<path>` | Collect optimization training data |
 | `--ml-decision-log=<path>` | Write optimization decision logs as JSONL |

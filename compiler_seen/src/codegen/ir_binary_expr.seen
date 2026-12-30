@@ -63,21 +63,79 @@ fun simdComparisonPredicateImpl(operator: String, isFloat: Int) r: String {
     return ""
 }
 
+fun simdI32MaskConstImpl(leftType: String, maskVal: Int) r: String {
+    var lanes = 4
+    if leftType == "i32x8" { lanes = 8 }
+    if leftType == "i32x16" { lanes = 16 }
+    var out = "<"
+    var i = 0
+    while i < lanes {
+        if i > 0 { out = out + ", " }
+        out = out + "i32 " + maskVal.toString()
+        i = i + 1
+    }
+    return out + ">"
+}
+
 ///
-emitSimdBinaryExprImpl — lower SIMD arithmetic and comparison operations.
+emitSimdBinaryExprImpl — lower SIMD arithmetic, shift, bitwise, and comparison operations.
 Returns "" when the caller should fall through.
 ///
 fun emitSimdBinaryExprImpl(output: StringBuilder, regBox: Array<Int>,
-    operator: String, leftType: String, simdLlvmType: String, leftReg: String, rightReg: String) r: String {
+    operator: String, leftType: String, rightType: String, simdLlvmType: String,
+    leftReg: String, rightReg: String) r: String {
 
     if not leftType.startsWith("f32") and not leftType.startsWith("f64") and
         not leftType.startsWith("i32") {
         return ""
     }
 
-    let resultReg = getNextRegFn(regBox)
     var isFloat = 0
     if leftType.startsWith("f32") or leftType.startsWith("f64") { isFloat = 1 }
+
+    if isFloat == 0 and (operator == "<<" or operator == ">>") {
+        var shiftRhs = rightReg
+        if rightType != leftType {
+            var shiftElem = rightReg
+            if rightType != "Int32" and rightType != "UInt32" {
+                shiftElem = getNextRegFn(regBox)
+                output.append("  " + shiftElem + " = trunc i64 " + rightReg + " to i32\n")
+            }
+            let seedReg = getNextRegFn(regBox)
+            output.append("  " + seedReg + " = insertelement " + simdLlvmType +
+                " poison, i32 " + shiftElem + ", i32 0\n")
+            shiftRhs = getNextRegFn(regBox)
+            output.append("  " + shiftRhs + " = shufflevector " + simdLlvmType + " " +
+                seedReg + ", " + simdLlvmType + " poison, " + simdLlvmType + " zeroinitializer\n")
+        }
+        let maskConst = simdI32MaskConstImpl(leftType, 31)
+        let maskedRhs = getNextRegFn(regBox)
+        output.append("  " + maskedRhs + " = and " + simdLlvmType + " " + shiftRhs +
+            ", " + maskConst + "\n")
+        let shiftOut = getNextRegFn(regBox)
+        if operator == "<<" {
+            output.append("  " + shiftOut + " = shl " + simdLlvmType + " " + leftReg +
+                ", " + maskedRhs + "\n")
+        } else {
+            output.append("  " + shiftOut + " = ashr " + simdLlvmType + " " + leftReg +
+                ", " + maskedRhs + "\n")
+        }
+        return shiftOut
+    }
+
+    let resultReg = getNextRegFn(regBox)
+    if isFloat == 0 and operator == "&" {
+        output.append("  " + resultReg + " = and " + simdLlvmType + " " + leftReg + ", " + rightReg + "\n")
+        return resultReg
+    }
+    if isFloat == 0 and operator == "|" {
+        output.append("  " + resultReg + " = or " + simdLlvmType + " " + leftReg + ", " + rightReg + "\n")
+        return resultReg
+    }
+    if isFloat == 0 and operator == "^" {
+        output.append("  " + resultReg + " = xor " + simdLlvmType + " " + leftReg + ", " + rightReg + "\n")
+        return resultReg
+    }
 
     if operator == "+" {
         if isFloat == 1 {
@@ -271,7 +329,8 @@ fun operatorMethodCallState(ctx: CodegenLoweringContext,
 
 fun isSimdBinaryOperatorImpl(operator: String) r: Bool {
     if operator == "+" or operator == "-" or operator == "*" or
-        operator == "/" {
+        operator == "/" or operator == "<<" or operator == ">>" or
+        operator == "&" or operator == "|" or operator == "^" {
 
         return true
     }

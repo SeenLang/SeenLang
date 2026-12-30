@@ -2943,6 +2943,19 @@ fun localTypeOfCall(env: LocalTypeEnv, registry: SemanticDeclarationRegistry, ex
                 let expVec = name.substring(9, name.length())
                 if simdBuiltinLanes(expVec) > 0 { return expVec }
             }
+            if name.startsWith("simd_shuffle_") and count >= 3 {
+                let shufVec = name.substring(13, name.length())
+                if simdBuiltinLanes(shufVec) > 0 { return shufVec }
+            }
+            if name.startsWith("simd_extract_") and count == 2 {
+                let extVec = name.substring(13, name.length())
+                let extLane = simdBuiltinLane(extVec)
+                if extLane != "" {
+                    if extLane == "Float64" { return "Float" }
+                    if extLane == "Int64" { return "Int" }
+                    return extLane
+                }
+            }
         }
         if localStartsUppercase(name) {
             return localResolveLocalSpelling(env, registry, name, false)
@@ -8197,6 +8210,9 @@ fun localIsIntegerConstant(expression: ParserExpressionNode) r: Bool {
 fun localCommonNumber(expression: ParserExpressionNode, left: String, right: String) r: String {
     let operator = expression.operator
     if operator == "<<" or operator == ">>" {
+        if simdBuiltinLanes(left) > 0 and (right == left or localScalarArgumentFamily(right) != "") {
+            return left
+        }
         return if localScalarArgumentFamily(right) == "" { "" } else { left }
     }
     return localJoinNumbers(left, localIsIntegerConstant(expression.operands[0]),

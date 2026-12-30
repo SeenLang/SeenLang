@@ -493,7 +493,7 @@ fun generateBinaryState(ctx: CodegenLoweringContext,
         let simdLeftReg = lowerBinaryOperandState(ctx, leftExpr)
         let simdRightReg = lowerBinaryOperandState(ctx, rightExpr)
         let simdResult = emitPreparedSimdBinaryExprImpl(getSharedCodegenState().output,
-            getFeatureRegBoxImpl(), expr.operator, leftType, simdLlvmType,
+            getFeatureRegBoxImpl(), expr.operator, leftType, rightType, simdLlvmType,
             simdLeftReg, simdRightReg)
         if simdResult != "" {
             return BinaryDriverResult.new(simdResult, boundsCheckLabelCount,

@@ -36,10 +36,10 @@ fun emitPreparedPointerArithmeticBinaryImpl(output: StringBuilder,
 }
 
 fun emitPreparedSimdBinaryExprImpl(output: StringBuilder,
-    regBox: Array<Int>, operator: String, leftType: String,
+    regBox: Array<Int>, operator: String, leftType: String, rightType: String,
     simdLlvmType: String, leftReg: String, rightReg: String) r: String {
 
-    return emitSimdBinaryExprImpl(output, regBox, operator, leftType,
+    return emitSimdBinaryExprImpl(output, regBox, operator, leftType, rightType,
         simdLlvmType, leftReg, rightReg)
 }
 

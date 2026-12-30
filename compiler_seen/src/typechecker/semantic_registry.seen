@@ -3182,13 +3182,17 @@ class ScopedBindings {
     }
 
     fun containsInCurrentScope(name: String) r: Bool {
+        return this.lookupInCurrentScopeIndex(name) >= 0
+    }
+
+    fun lookupInCurrentScopeIndex(name: String) r: Int {
         let start = this.scopeStarts[this.scopeStarts.length() - 1]
         var i = start
         while i < this.names.length() {
-            if this.names[i] == name { return true }
+            if this.names[i] == name { return i }
             i = i + 1
         }
-        return false
+        return -1
     }
 
     fun define(name: String, typeIdentity: String, mutable: Bool, file: String,

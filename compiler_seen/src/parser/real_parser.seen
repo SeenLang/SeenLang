@@ -2172,7 +2172,7 @@ fun parserOneSlipApart(a: String, b: String) r: Bool {
 fun parserMisspelledDecorator(name: String) r: String {
     let known = ["align", "always_inline", "async", "benchmark", "binary", "c_resource", "cache_line", "cfg",
         "cold", "compute", "derive", "deterministic", "device", "distinct", "executor", "export", "extern",
-        "fast_math", "fragment", "gpu_buffer", "inline", "intrinsic", "likely", "linkable", "middleware_stack",
+        "fast_math", "fragment", "gpu_buffer", "inline", "intrinsic", "likely", "linear", "linkable", "middleware_stack",
         "move", "no_alias", "no_vectorize", "noinline", "nondeterministic", "override", "ownership_operation",
         "packed", "packet", "profile", "pure", "receiver_convention", "reflect", "region_bound", "repr",
         "return_convention", "router", "safe", "sealed", "send", "share", "simd_target", "specialize", "sync",
