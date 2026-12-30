@@ -1362,6 +1362,8 @@ fun clearCache() r: Void {
 
 extern "C" fun seen_time_monotonic_nanos() r: Int64
 extern "C" fun seen_time_system_nanos() r: Int64
+extern "C" fun seen_llvm_bridge_available() r: Int
+extern "C" fun seen_llvm_compile_ir_to_object(irPath: String, objPath: String, passes: String, cpu: String, optLevel: Int, pic: Int) r: Int
 
 // Epoch milliseconds for build traces. Read in-process: spawning `date`
 // forked the whole multi-GiB compiler for every timestamp, even with
@@ -2950,7 +2952,7 @@ fun removePathIfExists(path: String) r: Void {
 }
 
 fun packageClientExpectedVersion() r: String {
-    return "0.26.2"
+    return "0.27.0"
 }
 
 fun packageCompatibilityExpectedInputs() r: CompatibilityReleaseInputs {
@@ -17286,6 +17288,50 @@ fun resolveLlvmToolFromDir(dir: String, tool: String) r: String {
     return ""
 }
 
+fun resolveFastLinuxLinker(fastMode: Int, deterministic: Bool) r: String {
+    var requested = g_linkerChoice
+    if requested == "" {
+        requested = getOrDefault("SEEN_LINKER", "").trim()
+    }
+    if requested == "lld" or requested == "mold" or requested == "wild" {
+        return requested
+    }
+    if fastMode == 1 and not deterministic {
+        let wildCheck: CommandResult = runCommand("command -v wild >/dev/null 2>&1")
+        if commandWasSuccessful(wildCheck) {
+            return "wild"
+        }
+        let moldCheck: CommandResult = runCommand("command -v mold >/dev/null 2>&1")
+        if commandWasSuccessful(moldCheck) {
+            return "mold"
+        }
+    }
+    return "lld"
+}
+
+fun resolveTpdeLlc() r: String {
+    let envTpde = getOrDefault("SEEN_TPDE_LLC", "").trim()
+    if envTpde != "" {
+        let envCheck: CommandResult = runCommand("test -x " + mainCompilerShellQuote(envTpde))
+        if commandWasSuccessful(envCheck) {
+            return envTpde
+        }
+    }
+    let localTpde = ".seen/toolchains/tpde/bin/tpde-llc"
+    let localCheck: CommandResult = runCommand("test -x " + mainCompilerShellQuote(localTpde))
+    if commandWasSuccessful(localCheck) {
+        return localTpde
+    }
+    let pathCheck: CommandResult = runCommand("command -v tpde-llc 2>/dev/null")
+    if commandWasSuccessful(pathCheck) {
+        let p = pathCheck.output.trim()
+        if p != "" {
+            return p
+        }
+    }
+    return ""
+}
+
 fun resolveLlvmTool(tool: String) r: String {
     let seenLlvmBinResult: CommandResult = runCommand("printf '%s' \"$SEEN_LLVM_BIN\"")
     if commandWasSuccessful(seenLlvmBinResult) {
@@ -17362,6 +17408,9 @@ var g_ltoMode: String = ""
 var g_releaseRuntimeFullLto = 0
 // Emit LLVM IR flag: saves .ll files alongside output for debugging
 var g_emitLlvm: Bool = false
+var g_linkerChoice: String = ""
+var g_showTimings: Int = 0
+var g_codegenBackendMode: String = "auto"
 // Emit per-module raw IR to a directory for downstream packaging/cross-build tools.
 var g_emitModuleIrDir: String = ""
 // Stop after per-module IR generation once --emit-module-ir-dir has been written.
@@ -17576,7 +17625,91 @@ fun compileOptimizeModulesPhase(
         // Write the optimization script incrementally. Building one giant
         // concatenated string for large bootstrap compiles can crash older
         // self-hosted compiler binaries before any optimizer process starts.
+        var activeBackendLabel = "llvm"
+        var effectiveBackend = g_codegenBackendMode
+        if effectiveBackend == "" or effectiveBackend == "auto" {
+            let envBackend = getOrDefault("SEEN_BACKEND", "").trim()
+            if envBackend != "" {
+                effectiveBackend = envBackend
+            }
+        }
+        let deterministicEnv = getOrDefault("SEEN_DETERMINISTIC", "") == "1" or
+            getOrDefault("SOURCE_DATE_EPOCH", "") != ""
+        let fastBackendEligible = g_fastMode == 1 and not g_emitLlvm and
+            g_stopAfterIr == 0 and g_debugInfoCli == 0 and
+            normalizedCrossTarget == "" and targetCpu == "" and
+            pgoMode == "" and moduleInstrumentationFlags == "" and
+            actualMlLogPath == "" and not simdReport and
+            g_generatedTestMainMode == 0 and g_objectManifestPath == "" and
+            not deterministicEnv
+        var tpdeTool = ""
+        var useInProcessLlvm = false
+        if fastBackendEligible {
+            if effectiveBackend == "tpde" {
+                tpdeTool = resolveTpdeLlc()
+                if tpdeTool != "" {
+                    activeBackendLabel = "tpde"
+                }
+            } else if effectiveBackend == "inprocess" {
+                var bridgeOk = 0
+                unsafe {
+                    bridgeOk = seen_llvm_bridge_available()
+                }
+                if bridgeOk != 0 {
+                    useInProcessLlvm = true
+                    activeBackendLabel = "inprocess"
+                }
+            } else if effectiveBackend == "auto" and g_noFork == 0 {
+                if uncachedIdxStrs.length() <= 2 {
+                    var bridgeOk = 0
+                    unsafe {
+                        bridgeOk = seen_llvm_bridge_available()
+                    }
+                    if bridgeOk != 0 {
+                        useInProcessLlvm = true
+                        activeBackendLabel = "inprocess"
+                    } else {
+                        tpdeTool = resolveTpdeLlc()
+                        if tpdeTool != "" {
+                            activeBackendLabel = "tpde"
+                        }
+                    }
+                } else {
+                    tpdeTool = resolveTpdeLlc()
+                    if tpdeTool != "" {
+                        activeBackendLabel = "tpde"
+                    }
+                }
+            }
+        }
+
+        var ranInProcessAll = false
+        if useInProcessLlvm {
+            var allInProcOk = true
+            var ipi = 0
+            while ipi < uncachedIdxStrs.length() {
+                let midx = uncachedIdxStrs[ipi]
+                let llFile = moduleTempPath(compileTempDir, midx, ".ll")
+                let objFile = moduleTempPath(compileTempDir, midx, ".o")
+                var ipRc = 1
+                unsafe {
+                    ipRc = seen_llvm_compile_ir_to_object(llFile, objFile, optPasses, targetCpu, 1, 1)
+                }
+                if ipRc != 0 {
+                    allInProcOk = false
+                    break
+                }
+                ipi = ipi + 1
+            }
+            if allInProcOk {
+                ranInProcessAll = true
+            } else {
+                activeBackendLabel = "llvm-fallback"
+            }
+        }
+
         let parallelScriptFile = parallelOptScriptTempPath(compileTempDir)
+        if not ranInProcessAll {
         if not writeText(parallelScriptFile, "#!/bin/sh\n") {
             println("    Error: Failed to write parallel optimization script")
             return 1
@@ -17586,13 +17719,20 @@ fun compileOptimizeModulesPhase(
         while pi < uncachedIdxStrs.length() {
             let midx = uncachedIdxStrs[pi]
             let llFile = moduleTempPath(compileTempDir, midx, ".ll")
-            let optFile = moduleTempPath(compileTempDir, midx, ".opt.ll")
+            let emitTextOptIr = g_emitLlvm or g_stopAfterIr == 1 or
+                normalizedCrossTarget == "android-arm64" or
+                normalizedCrossTarget == "linux-riscv64" or
+                g_generatedTestMainMode == 1 or
+                moduleInstrumentationFlags != ""
+            let optExt = if emitTextOptIr { ".opt.ll" } else { ".opt.bc" }
+            let optTextFlag = if emitTextOptIr { " -S " } else { " " }
+            let optFile = moduleTempPath(compileTempDir, midx, optExt)
             let objFile = moduleTempPath(compileTempDir, midx, ".o")
 
             var moduleOptCmd = llvmOptScriptTool + " -passes='" +
                 optPasses + "'" + optInternalize + moduleOptCpuFlag +
                 " -inline-threshold=" +
-                optThreshold + " -S " + mainCompilerShellQuote(llFile) +
+                optThreshold + optTextFlag + mainCompilerShellQuote(llFile) +
                 " -o " + mainCompilerShellQuote(optFile) + pgoOptFlags
             var androidClangOptLevel = "-O3"
             if g_fastMode == 1 {
@@ -17640,10 +17780,10 @@ fun compileOptimizeModulesPhase(
             if g_fastMode == 0 and normalizedCrossTarget != "android-arm64" and normalizedCrossTarget != "linux-riscv64" and
                 boundedLargeProjectOptWorkers == 0 {
 
-                let pollyFile = moduleTempPath(compileTempDir, midx,
-                    ".polly.ll")
+                let pollyExt = if emitTextOptIr { ".polly.ll" } else { ".polly.bc" }
+                let pollyFile = moduleTempPath(compileTempDir, midx, pollyExt)
                 pollyStep = "    (" + llvmOptScriptTool +
-                    " -passes='polly-canonicalize,polly' -S " +
+                    " -passes='polly-canonicalize,polly'" + optTextFlag +
                     mainCompilerShellQuote(optFile) + " -o " +
                     mainCompilerShellQuote(pollyFile) + " >>" +
                     mainCompilerShellQuote(logFile) + " 2>&1 && mv " +
@@ -17658,9 +17798,19 @@ fun compileOptimizeModulesPhase(
                 mainCompilerShellQuote(optFile) + " -o " +
                 mainCompilerShellQuote(objFile)
             if useFullReleaseLto {
-                moduleObjCmd = llvmOptScriptTool + " " +
-                    mainCompilerShellQuote(optFile) + " -o " +
-                    mainCompilerShellQuote(objFile)
+                if not emitTextOptIr and pollyStep == "" {
+                    moduleObjCmd = "cp " + mainCompilerShellQuote(optFile) +
+                        " " + mainCompilerShellQuote(objFile)
+                } else {
+                    moduleObjCmd = llvmOptScriptTool + " " +
+                        mainCompilerShellQuote(optFile) + " -o " +
+                        mainCompilerShellQuote(objFile)
+                }
+            } else if not emitTextOptIr and g_fastMode == 0 and g_picMode == 0 and
+                normalizedCrossTarget != "wasm32" and pollyStep == "" {
+                moduleOptCmd = moduleOptCmd + " --thinlto-bc"
+                moduleObjCmd = "mv " + mainCompilerShellQuote(optFile) +
+                    " " + mainCompilerShellQuote(objFile)
             }
             let fastArm64Llc = normalizedCrossTarget == "linux-arm64" or
                 normalizedCrossTarget == "macos-arm64" or
@@ -17768,29 +17918,65 @@ fun compileOptimizeModulesPhase(
                 mainCompilerShellQuote(optFile) + " " +
                 mainCompilerShellQuote(statusFile) + " " +
                 mainCompilerShellQuote(logFile) + "\n"
-            moduleScript = moduleScript + "  " + moduleOptCmd + " >" +
-                mainCompilerShellQuote(logFile) + " 2>&1\n"
-            moduleScript = moduleScript + "  opt_status=$?\n"
-            moduleScript = moduleScript + "  if [ \"$opt_status\" -eq 0 ]; then\n"
-            if pollyStep != "" {
-                moduleScript = moduleScript + pollyStep
+            if tpdeTool != "" {
+                moduleScript = moduleScript + "  if " +
+                    llvmOptScriptTool + " -passes='globaldce' " +
+                    mainCompilerShellQuote(llFile) + " -o " +
+                    mainCompilerShellQuote(optFile) + " >" +
+                    mainCompilerShellQuote(logFile) + " 2>&1 && " +
+                    mainCompilerShellQuote(tpdeTool) + " " +
+                    mainCompilerShellQuote(optFile) + " -o " +
+                    mainCompilerShellQuote(objFile) + " >>" +
+                    mainCompilerShellQuote(logFile) + " 2>&1; then\n"
+                moduleScript = moduleScript + "    printf 'ok' > " +
+                    mainCompilerShellQuote(statusFile) + "\n"
+                moduleScript = moduleScript + "  else\n"
+                moduleScript = moduleScript + "    " + moduleOptCmd + " >>" +
+                    mainCompilerShellQuote(logFile) + " 2>&1\n"
+                moduleScript = moduleScript + "    opt_status=$?\n"
+                moduleScript = moduleScript + "    if [ \"$opt_status\" -eq 0 ]; then\n"
+                moduleScript = moduleScript + "      " + moduleObjCmd + " >>" +
+                    mainCompilerShellQuote(logFile) + " 2>&1\n"
+                moduleScript = moduleScript + "      obj_status=$?\n"
+                moduleScript = moduleScript + "      if [ \"$obj_status\" -eq 0 ]; then\n"
+                moduleScript = moduleScript + "        printf 'ok' > " +
+                    mainCompilerShellQuote(statusFile) + "\n"
+                moduleScript = moduleScript + "      else\n"
+                moduleScript = moduleScript +
+                    "        printf 'object:%s' \"$obj_status\" > " +
+                    mainCompilerShellQuote(statusFile) + "\n"
+                moduleScript = moduleScript + "      fi\n"
+                moduleScript = moduleScript + "    else\n"
+                moduleScript = moduleScript +
+                    "      printf 'opt:%s' \"$opt_status\" > " +
+                    mainCompilerShellQuote(statusFile) + "\n"
+                moduleScript = moduleScript + "    fi\n"
+                moduleScript = moduleScript + "  fi\n"
+            } else {
+                moduleScript = moduleScript + "  " + moduleOptCmd + " >" +
+                    mainCompilerShellQuote(logFile) + " 2>&1\n"
+                moduleScript = moduleScript + "  opt_status=$?\n"
+                moduleScript = moduleScript + "  if [ \"$opt_status\" -eq 0 ]; then\n"
+                if pollyStep != "" {
+                    moduleScript = moduleScript + pollyStep
+                }
+                moduleScript = moduleScript + "    " + moduleObjCmd + " >>" +
+                    mainCompilerShellQuote(logFile) + " 2>&1\n"
+                moduleScript = moduleScript + "    obj_status=$?\n"
+                moduleScript = moduleScript + "    if [ \"$obj_status\" -eq 0 ]; then\n"
+                moduleScript = moduleScript + "      printf 'ok' > " +
+                    mainCompilerShellQuote(statusFile) + "\n"
+                moduleScript = moduleScript + "    else\n"
+                moduleScript = moduleScript +
+                    "      printf 'object:%s' \"$obj_status\" > " +
+                    mainCompilerShellQuote(statusFile) + "\n"
+                moduleScript = moduleScript + "    fi\n"
+                moduleScript = moduleScript + "  else\n"
+                moduleScript = moduleScript +
+                    "    printf 'opt:%s' \"$opt_status\" > " +
+                    mainCompilerShellQuote(statusFile) + "\n"
+                moduleScript = moduleScript + "  fi\n"
             }
-            moduleScript = moduleScript + "    " + moduleObjCmd + " >>" +
-                mainCompilerShellQuote(logFile) + " 2>&1\n"
-            moduleScript = moduleScript + "    obj_status=$?\n"
-            moduleScript = moduleScript + "    if [ \"$obj_status\" -eq 0 ]; then\n"
-            moduleScript = moduleScript + "      printf 'ok' > " +
-                mainCompilerShellQuote(statusFile) + "\n"
-            moduleScript = moduleScript + "    else\n"
-            moduleScript = moduleScript +
-                "      printf 'object:%s' \"$obj_status\" > " +
-                mainCompilerShellQuote(statusFile) + "\n"
-            moduleScript = moduleScript + "    fi\n"
-            moduleScript = moduleScript + "  else\n"
-            moduleScript = moduleScript +
-                "    printf 'opt:%s' \"$opt_status\" > " +
-                mainCompilerShellQuote(statusFile) + "\n"
-            moduleScript = moduleScript + "  fi\n"
             if pass2bRunsParallel {
                 moduleScript = moduleScript + ") &\n"
             } else {
@@ -17879,6 +18065,7 @@ fun compileOptimizeModulesPhase(
             println("error: core.003c.platform: unmodified IR optimization script reported failure")
             return 1
         }
+        }
 
         // Collect object files, emit debug IR, collect ML data, and write cache
         var ci = 0
@@ -17933,9 +18120,13 @@ fun compileOptimizeModulesPhase(
             ci = ci + 1
         }
         println("  [Pass 2b] Optimization complete")
+        if g_showTimings != 0 {
+            let pass2bElapsedMs = getTraceTimeSeconds() - pass2bStart
+            println("  [timings] Pass 2b (backend=" + activeBackendLabel + ", modules=" + uncachedIdxStrs.length().toString() + "): " + pass2bElapsedMs.toString() + " ms")
+        }
         buildTraceFinish("opt object emission", pass2bStart, "ok",
             "uncached=" + uncachedIdxStrs.length().toString() +
-            " mode=" + optExecutionMode)
+            " mode=" + optExecutionMode + " backend=" + activeBackendLabel)
     }
     return 0
 }
@@ -18538,9 +18729,10 @@ fun compileLinkPhase(
             }
         }
     } else {
-        // Linux link command (original)
+        // Linux link command
+        let linuxLinker = resolveFastLinuxLinker(g_fastMode, isDeterministicArtifactMode)
         if g_fastMode == 1 {
-            linkCmd = "clang -O1 -fuse-ld=lld " + clangMarch + " -Wl,--gc-sections -Wno-unused-command-line-argument "
+            linkCmd = "clang -O1 -fuse-ld=" + linuxLinker + " " + clangMarch + " -Wl,--gc-sections -Wno-unused-command-line-argument "
         } else {
             if g_O2Mode == 1 {
                 linkCmd = "clang -O2 -flto=thin -fuse-ld=lld " +
@@ -19071,6 +19263,10 @@ fun compileLinkPhase(
             println("  Wrote compile_commands.json (" + objectFiles.length().toString() + " entries)")
         }
         println("Build succeeded -> " + outputFile)
+        if g_showTimings != 0 {
+            let linkElapsedMs = getTraceTimeSeconds() - linkStart
+            println("  [timings] Pass 3 (link, objects=" + objectFiles.length().toString() + "): " + linkElapsedMs.toString() + " ms")
+        }
         buildTraceFinish("link", linkStart, "ok",
             "objects=" + objectFiles.length().toString())
         publishLegacyModuleTempArtifacts(compileTempDir)
@@ -19819,7 +20015,8 @@ fun compileReleaseMergePhase(
                     println("Error: [core.rel.003.platform] full LTO requires llc")
                     return 1
                 }
-                let completeIr = moduleTempPathInt(compileTempDir, 0, ".opt.ll")
+                let completeIrExt = if g_emitLlvm or g_stopAfterIr == 1 or g_generatedTestMainMode == 1 { ".opt.ll" } else { ".opt.bc" }
+                let completeIr = moduleTempPathInt(compileTempDir, 0, completeIrExt)
                 let completeObj = compileTempDir + "/seen_single_release.o"
                 let completeCmd = llvmLlcTool +
                     " -filetype=obj -O3 -relocation-model=pic -mcpu=" +
@@ -19885,22 +20082,24 @@ fun compileReleaseMergePhase(
                     }
                 }
                 if mergedObjectOut.length() == 0 {
-                    var llLinkCmd = llvmLinkTool + " -S "
+                    let mergeExt = if g_emitLlvm { ".ll" } else { ".bc" }
+                    let mergeTextFlag = if g_emitLlvm { " -S " } else { " " }
+                    var llLinkCmd = llvmLinkTool + mergeTextFlag
                     var lli = 0
                     while lli < llFiles.length() {
                         llLinkCmd = llLinkCmd +
                             mainCompilerShellQuote(llFiles[lli]) + " "
                         lli = lli + 1
                     }
-                    let mergedLl = compileTempDir + "/seen_merged_release.ll"
+                    let mergedLl = compileTempDir + "/seen_merged_release" + mergeExt
                     llLinkCmd = llLinkCmd + "-o " +
                         mainCompilerShellQuote(mergedLl)
                     let llLinkResult: CommandResult = runCommand(llLinkCmd)
                     if commandWasSuccessful(llLinkResult) {
                         // Try Polly pre-pass for polyhedral loop optimization (best-effort)
-                        let pollyOut = compileTempDir + "/seen_merged_polly.ll"
+                        let pollyOut = compileTempDir + "/seen_merged_polly" + mergeExt
                         let pollyCmd = llvmOptTool +
-                            " -passes='polly-canonicalize,polly' -S " +
+                            " -passes='polly-canonicalize,polly'" + mergeTextFlag +
                             mainCompilerShellQuote(mergedLl) + " -o " +
                             mainCompilerShellQuote(pollyOut) +
                             " 2>/dev/null"
@@ -19911,12 +20110,12 @@ fun compileReleaseMergePhase(
                             println("    Polly: polyhedral loop optimization applied")
                         }
                         // Run opt with internalize on merged module (enables cross-module inlining)
-                        let mergedOpt = compileTempDir + "/seen_merged_release.opt.ll"
+                        let mergedOpt = compileTempDir + "/seen_merged_release.opt" + mergeExt
                         let mergedOptCmd = llvmOptTool +
                             " -passes='function(sroa,instcombine<no-verify-fixpoint>,simplifycfg)," +
                             buildPgoOptPasses(pgoMode) +
                             "internalize,default<O3>,function(loop-unroll-and-jam)' -internalize-public-api-list=main -inline-threshold=2000 -mcpu=" +
-                            llvmLlcCpu + " -S " +
+                            llvmLlcCpu + mergeTextFlag +
                             mainCompilerShellQuote(mergedInput) + " -o " +
                             mainCompilerShellQuote(mergedOpt) +
                             buildPgoOptFlags(pgoMode, pgoPath)
@@ -21828,8 +22027,8 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     let jitLinkTool = resolveLlvmToolSibling(optTool, "llvm-link")
     let jitLliTool = resolveLlvmToolSibling(optTool, "lli")
 
-    // Merge all .ll files with llvm-link
-    var mergedFile = jitWorkRoot + "/seen_jit_merged.ll"
+    // Merge all .ll files with llvm-link (binary bitcode avoids text re-parse)
+    var mergedFile = jitWorkRoot + "/seen_jit_merged.bc"
     if llFiles.length() == 1 {
         // Single module -- use directly (no cp needed)
         mergedFile = llFiles[0]
@@ -21838,7 +22037,7 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         if jitLinkTool != "" {
             linkBin = mainCompilerShellQuote(jitLinkTool)
         }
-        var linkCmd = linkBin + " -S "
+        var linkCmd = linkBin + " "
         var li = 0
         while li < llFiles.length() {
             linkCmd = linkCmd + mainCompilerShellQuote(llFiles[li]) + " "
@@ -21860,8 +22059,8 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
     // Drop unreferenced internal definitions before the JIT materializes the
     // module as a whole: the AOT link discards them the same way, and an
     // unused wrapper must not demand a symbol this program never calls.
-    let prunedFile = jitWorkRoot + "/seen_jit_pruned.ll"
-    let pruneResult: CommandResult = runCommand(optTool + " -passes=globaldce -S " +
+    let prunedFile = jitWorkRoot + "/seen_jit_pruned.bc"
+    let pruneResult: CommandResult = runCommand(optTool + " -passes=globaldce " +
         mainCompilerShellQuote(mergedFile) + " -o " + mainCompilerShellQuote(prunedFile))
     if not commandWasSuccessful(pruneResult) {
         println("error: the JIT module did not verify")
@@ -21964,7 +22163,7 @@ fun runScriptCommand(inputFile: String, useAot: Bool, verbose: Bool,
 }
 
 fun seenCompilerVersion() r: String {
-    return "0.26.2"
+    return "0.27.0"
 }
 
 fun printVersion() r: Void {
@@ -22460,6 +22659,7 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(flags, flagNames, "--pic", "--pic")
     addCliOptionAlias(flags, flagNames, "--stop-after-ir", "--stop-after-ir")
     addCliOptionAlias(flags, flagNames, "--no-fork", "--no-fork")
+    addCliOptionAlias(flags, flagNames, "--timings", "--timings")
 
     let values = Array<String>()
     let valueNames = Array<String>()
@@ -22470,6 +22670,7 @@ fun parseCompileCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(values, valueNames, "--simd", "--simd")
     addCliOptionAlias(values, valueNames, "--simd-report", "--simd-report-level")
     addCliOptionAlias(values, valueNames, "--backend", "--backend")
+    addCliOptionAlias(values, valueNames, "--linker", "--linker")
     addCliOptionAlias(values, valueNames, "--gpu-backend", "--gpu-backend")
     addCliOptionAlias(values, valueNames, "--gpu-target", "--gpu-target")
     addCliOptionAlias(values, valueNames, "--gpu-fallback", "--gpu-fallback")
@@ -22511,6 +22712,7 @@ fun parseCheckCli(argv: Array<String>) r: CliArguments {
         "--write-conventions")
     // Serial frontend isolation for large graphs, as `compile --no-fork`.
     addCliOptionAlias(flags, flagNames, "--no-fork", "--no-fork")
+    addCliOptionAlias(flags, flagNames, "--timings", "--timings")
     let values = Array<String>()
     let valueNames = Array<String>()
     addCliOptionAlias(values, valueNames, "--profile", "--profile")
@@ -24155,6 +24357,9 @@ fun main() r: Int {
         if parsed.hasOption("--pic") { g_picMode = 1 }
         if parsed.hasOption("--stop-after-ir") { g_stopAfterIr = 1 }
         if parsed.hasOption("--no-fork") { g_noFork = 1 }
+        if parsed.hasOption("--timings") { g_showTimings = 1 }
+        g_linkerChoice = parsed.valueOr("--linker", "")
+        g_codegenBackendMode = parsed.valueOr("--backend", "auto")
         g_objectManifestPath = parsed.valueOr("--object-manifest", "")
         g_emitModuleIrDir = parsed.valueOr("--emit-module-ir-dir", "")
 
@@ -24197,8 +24402,8 @@ fun main() r: Int {
             return 1
         }
         // Check backend selection
-        if backend != "llvm" {
-            println("Error: Backend '" + backend + "' is not implemented in this binary. Supported backend: llvm.")
+        if backend != "llvm" and backend != "auto" and backend != "tpde" and backend != "inprocess" {
+            println("Error: Backend '" + backend + "' is not implemented in this binary. Supported backend: llvm (also auto, tpde, inprocess).")
             return 1
         }
         let inputFile = parsed.positionals[0]
@@ -24293,6 +24498,9 @@ fun main() r: Int {
             g_writeConventions = 1
         }
         if parsed.hasOption("--no-fork") { g_noFork = 1 }
+        if parsed.hasOption("--timings") { g_showTimings = 1 }
+        g_linkerChoice = parsed.valueOr("--linker", "")
+        g_codegenBackendMode = parsed.valueOr("--backend", "auto")
         let inputFile = parsed.positionals[0]
         let profile = deterministicPolicy.profile
         var language = parsed.valueOr("--language", "en")

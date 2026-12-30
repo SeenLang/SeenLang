@@ -45,7 +45,9 @@ Common options:
 | `--target-cpu=<cpu>` | CPU baseline: `native`, `x86-64`, `x86-64-v3`, `x86-64-v4`, `rv64gc` |
 | `--simd=<policy>` | SIMD policy: `auto`, `none`, `sse4.2`, `avx2`, `avx512` |
 | `--simd-report` / `--simd-report=full` | Show LLVM vectorization reports |
-| `--backend=<name>` / `--backend <name>` | Backend selector; the compiler supports LLVM |
+| `--backend=<name>` / `--backend <name>` | Codegen backend selector (`auto`, `llvm`, `tpde`, `inprocess`). Default `auto` uses TPDE-LLVM (`tpde-llc`) or in-process `libLLVM` for non-deterministic `--fast` compiles when available, and LLVM `opt`/`llc` for `--release`, cross-targets, and deterministic builds |
+| `--linker=<name>` / `--linker <name>` | Linux linker selector (`lld`, `mold`, `wild`; also via `SEEN_LINKER`). Non-deterministic `--fast` builds auto-detect `wild` → `mold` → `lld` |
+| `--timings` | Print per-phase compilation timings (Pass 2b backend/codegen and Pass 3 link) in milliseconds |
 | `--deterministic` | Enable the deterministic semantic profile and force `--simd=none` |
 | `--sanitize=<policy>` | Sanitizer policy: `address`, `undefined`, `thread`, `memory` |
 | `-g` / `--debug` | Emit Seen source-level debug information (functions, lines, parameters, locals) for modules, runtime and ABI shims; with `--fast`, build at `-O0` without forced inlining. See [Debugging Seen Programs](tooling.md#debugging-seen-programs) |

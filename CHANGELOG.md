@@ -5,6 +5,17 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-12-30
+
+### Added
+- **Compile-speedup backend pipeline (`--backend=auto|tpde|inprocess|llvm`)**:
+  - **TPDE-LLVM (`tpde-llc`) fast-mode backend**: compiles Seen LLVM IR directly to native x86-64 object files for non-deterministic `--fast` builds (auto-detected via `SEEN_TPDE_LLC`, `.seen/toolchains/tpde/bin/tpde-llc`, or `PATH`) with automatic fallback to `opt`+`llc` on unsupported IR constructs.
+  - **In-process `libLLVM` C API bridge (`seen_runtime/seen_llvm_bridge.c`)**: dynamically loads `libLLVM.so` via `dlopen` (zero hard link-time LLVM dependency) to optimize and emit native object files in-process for small `--fast` builds (`16 ms` vs `39 ms` Pass 2b on single-module builds, eliminating subprocess startup overhead).
+- **Binary LLVM bitcode pipeline**: Pass 2b, Pass 2.5 cross-module full-release LTO, and `seen run` JIT now pass binary `.bc` bitcode instead of textual `.ll` IR between LLVM tools whenever `--emit-llvm` is not requested, and collapse redundant `--thinlto-bc` passes when Polly is inactive.
+- **Fast Linux linker selection (`--linker=lld|mold|wild` / `SEEN_LINKER`)**: non-deterministic `--fast` builds automatically prefer `wild` → `mold` → `lld`.
+- **Phase timing instrumentation (`--timings`)**: prints per-phase Pass 2b (backend + module count) and Pass 3 (link + object count) durations in milliseconds.
+- Added regression test `tests/misc_root_tests/seen_compile_speedups_0270.sh`.
+
 ## [0.26.2] - 2026-12-30
 
 ### Fixed

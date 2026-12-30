@@ -5226,6 +5226,20 @@
       ]
     },
     {
+      "name": "seen_llvm_bridge_available",
+      "abi": "C",
+      "sources": [
+        "compiler_seen/src/main_compiler.seen"
+      ]
+    },
+    {
+      "name": "seen_llvm_compile_ir_to_object",
+      "abi": "C",
+      "sources": [
+        "compiler_seen/src/main_compiler.seen"
+      ]
+    },
+    {
       "name": "seen_macos_io_abi",
       "abi": "C",
       "sources": [

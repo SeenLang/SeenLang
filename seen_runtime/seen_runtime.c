@@ -18493,6 +18493,8 @@ void seen_fuzz_record_edge(int64_t edge_id) {
     }
 }
 
+#include "seen_llvm_bridge.c"
+
 // Keep allocation notification macros private to this translation unit.
 #undef free
 #ifdef _WIN32
