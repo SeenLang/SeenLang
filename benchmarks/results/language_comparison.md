@@ -14,10 +14,10 @@ All 26 programs produced matching checksums in every build (integers exactly, fl
 | libc | glibc 2.44 |
 | CPU governor | performance |
 | CPU affinity | 2 |
-| Source commit | 16508da9d94f4b67cacb579393fe3704e2bb6334 |
-| Load average at start (1/5/15 min) | 3.94 2.58 2.45 |
-| Load average at end (1/5/15 min) | 1.70 2.31 2.41 |
-| Date (UTC) | 2026-12-27 01:19 |
+| Source commit | 34b72a927bd94f2b8c26c62fb63a3d10879ddbef |
+| Load average at start (1/5/15 min) | 3.57 3.15 3.06 |
+| Load average at end (1/5/15 min) | 3.01 2.96 2.98 |
+| Date (UTC) | 2026-12-30 10:16 |
 | Peak RSS source | wait4() ru_maxrss of the reaped child via benchmarks/harness/measure_child.c (the counter /usr/bin/time -v prints) |
 | Leftover RSS source | VmRSS / RssAnon from /proc/<pid>/status at the ptrace exit stop (PTRACE_O_TRACEEXIT): after the program's last instruction, before its memory is unmapped |
 
@@ -25,7 +25,7 @@ All 26 programs produced matching checksums in every build (integers exactly, fl
 
 | Tool | Version |
 |---|---|
-| Seen | Seen 0.24.3, sha256 a7becc517bd860ef (`/mnt/Storage/Projects/seenlang-wt/release-0243/compiler_seen/target/seen`) |
+| Seen | Seen 0.26.2, sha256 7f30d8c98a492561 (`/mnt/Storage/Projects/seenlang-wt/release-0262/compiler_seen/target/seen`) |
 | Seen backend | LLVM version 23.1.7 (opt) / clang version 23.1.7 |
 | Rust | rustc 1.93.0 (254b59607 2026-01-19) |
 | Cargo (memory suite) | cargo 1.93.0 (083ac5135 2025-12-15) |
@@ -50,58 +50,58 @@ Ratios use the minimum wall time; below 1.00x means Seen is faster.
 
 | Benchmark | Seen min / median (s) | Rust min / median (s) | C++ min / median (s) | Zig min / median (s) | C++ -ffast-math min / median (s) | Seen / Rust | Seen / C++ | Seen / Zig |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 01_matrix_mult | 0.118 / 0.120 | 3.970 / 4.335 | 0.836 / 0.880 | 3.962 / 4.300 | 0.826 / 0.839 | 0.03x | 0.14x | 0.03x |
-| 02_sieve | 0.316 / 0.451 | 0.330 / 0.455 | 0.315 / 0.410 | 0.292 / 0.363 | 0.318 / 0.391 | 0.96x | 1.00x | 1.08x |
-| 03_binary_trees | 0.979 / 0.985 | 1.394 / 1.400 | 1.056 / 1.072 | 1.075 / 1.085 | 1.050 / 1.061 | 0.70x | 0.93x | 0.91x |
-| 04_fasta | 0.491 / 0.491 | 0.495 / 0.495 | 0.495 / 0.498 | 0.493 / 0.493 | 0.412 / 0.414 | 0.99x | 0.99x | 1.00x |
-| 05_nbody | 0.859 / 0.859 | 1.241 / 1.241 | 0.875 / 0.876 | 0.547 / 0.547 | 0.874 / 0.874 | 0.69x | 0.98x | 1.57x |
-| 06_revcomp | 0.145 / 0.148 | 0.142 / 0.147 | 0.173 / 0.181 | 0.159 / 0.165 | 0.173 / 0.178 | 1.02x | 0.84x | 0.91x |
-| 07_mandelbrot | 0.847 / 0.848 | 0.847 / 0.848 | 0.809 / 0.810 | 0.839 / 0.839 | 0.822 / 0.823 | 1.00x | 1.05x | 1.01x |
-| 08_lru_cache | 0.210 / 0.216 | 0.273 / 0.275 | 0.212 / 0.212 | 0.295 / 0.296 | 0.213 / 0.213 | 0.77x | 0.99x | 0.71x |
-| 09_json_serialize | 0.120 / 0.121 | 0.652 / 0.654 | 0.333 / 0.334 | 0.399 / 0.402 | 0.332 / 0.335 | 0.18x | 0.36x | 0.30x |
-| 10_http_echo | 0.231 / 0.231 | 0.272 / 0.272 | 0.412 / 0.413 | 0.473 / 0.476 | 0.414 / 0.416 | 0.85x | 0.56x | 0.49x |
-| 11_spectral_norm | 0.296 / 0.296 | 0.766 / 0.767 | 0.294 / 0.295 | 1.173 / 1.174 | 0.294 / 0.294 | 0.39x | 1.01x | 0.25x |
-| 12_fannkuch | 1.612 / 1.612 | 1.562 / 1.576 | 1.741 / 1.742 | 1.789 / 1.815 | 1.739 / 1.740 | 1.03x | 0.93x | 0.90x |
-| 13_great_circle | 0.754 / 0.756 | 0.750 / 0.751 | 0.758 / 0.759 | 0.770 / 0.772 | 0.568 / 0.571 | 1.01x | 1.00x | 0.98x |
-| 14_hyperbolic_pde | 1.011 / 1.016 | 1.009 / 1.010 | 1.103 / 1.105 | 1.022 / 1.024 | 0.971 / 0.972 | 1.00x | 0.92x | 0.99x |
-| 15_dft_spectrum | 0.345 / 0.345 | 0.450 / 0.450 | 0.294 / 0.294 | 0.479 / 0.480 | 0.050 / 0.052 | 0.77x | 1.17x | 0.72x |
-| 16_euler_totient | 1.063 / 1.065 | 1.077 / 1.078 | 1.126 / 1.127 | 1.126 / 1.128 | 1.124 / 1.126 | 0.99x | 0.94x | 0.94x |
-| 17_fibonacci | 0.834 / 0.834 | 0.834 / 0.834 | 0.833 / 0.834 | 0.836 / 0.836 | 0.832 / 0.834 | 1.00x | 1.00x | 1.00x |
-| 18_lru_same_map | 0.123 / 0.123 | 0.125 / 0.126 | 0.131 / 0.132 | 0.123 / 0.124 | 0.132 / 0.132 | 0.98x | 0.94x | 1.00x |
+| 01_matrix_mult | 0.117 / 0.118 | 3.964 / 3.973 | 0.861 / 0.862 | 3.959 / 3.963 | 0.860 / 0.861 | 0.03x | 0.14x | 0.03x |
+| 02_sieve | 0.247 / 0.278 | 0.253 / 0.284 | 0.270 / 0.294 | 0.253 / 0.256 | 0.282 / 0.290 | 0.97x | 0.91x | 0.97x |
+| 03_binary_trees | 0.968 / 0.980 | 1.400 / 1.409 | 1.050 / 1.065 | 1.059 / 1.076 | 1.046 / 1.060 | 0.69x | 0.92x | 0.91x |
+| 04_fasta | 0.492 / 0.493 | 0.494 / 0.495 | 0.498 / 0.499 | 0.493 / 0.494 | 0.414 / 0.415 | 0.99x | 0.99x | 1.00x |
+| 05_nbody | 0.861 / 0.862 | 1.244 / 1.245 | 0.879 / 0.883 | 0.548 / 0.549 | 0.876 / 0.880 | 0.69x | 0.98x | 1.57x |
+| 06_revcomp | 0.152 / 0.152 | 0.151 / 0.152 | 0.181 / 0.182 | 0.169 / 0.169 | 0.180 / 0.182 | 1.00x | 0.84x | 0.90x |
+| 07_mandelbrot | 0.850 / 0.851 | 0.849 / 0.849 | 0.812 / 0.813 | 0.841 / 0.843 | 0.825 / 0.825 | 1.00x | 1.05x | 1.01x |
+| 08_lru_cache | 0.213 / 0.214 | 0.277 / 0.277 | 0.214 / 0.214 | 0.296 / 0.302 | 0.215 / 0.216 | 0.77x | 0.99x | 0.72x |
+| 09_json_serialize | 0.121 / 0.122 | 0.634 / 0.636 | 0.333 / 0.337 | 0.402 / 0.406 | 0.334 / 0.335 | 0.19x | 0.36x | 0.30x |
+| 10_http_echo | 0.233 / 0.234 | 0.274 / 0.275 | 0.400 / 0.402 | 0.469 / 0.475 | 0.410 / 0.418 | 0.85x | 0.58x | 0.50x |
+| 11_spectral_norm | 0.299 / 0.299 | 0.769 / 0.770 | 0.296 / 0.296 | 1.182 / 1.184 | 0.296 / 0.296 | 0.39x | 1.01x | 0.25x |
+| 12_fannkuch | 1.625 / 1.629 | 1.566 / 1.572 | 1.745 / 1.746 | 1.809 / 1.814 | 1.744 / 1.748 | 1.04x | 0.93x | 0.90x |
+| 13_great_circle | 0.789 / 0.791 | 0.754 / 0.755 | 0.762 / 0.764 | 0.774 / 0.775 | 0.574 / 0.575 | 1.05x | 1.04x | 1.02x |
+| 14_hyperbolic_pde | 1.020 / 1.022 | 1.014 / 1.014 | 1.110 / 1.111 | 1.025 / 1.032 | 0.976 / 0.977 | 1.01x | 0.92x | 0.99x |
+| 15_dft_spectrum | 0.347 / 0.347 | 0.456 / 0.457 | 0.296 / 0.297 | 0.482 / 0.485 | 0.051 / 0.051 | 0.76x | 1.17x | 0.72x |
+| 16_euler_totient | 1.067 / 1.072 | 1.081 / 1.083 | 1.130 / 1.132 | 1.132 / 1.132 | 1.130 / 1.132 | 0.99x | 0.94x | 0.94x |
+| 17_fibonacci | 0.837 / 0.837 | 0.836 / 0.837 | 0.836 / 0.836 | 0.839 / 0.840 | 0.836 / 0.837 | 1.00x | 1.00x | 1.00x |
+| 18_lru_same_map | 0.124 / 0.125 | 0.125 / 0.125 | 0.132 / 0.132 | 0.123 / 0.124 | 0.132 / 0.132 | 1.00x | 0.94x | 1.01x |
 
 | Seen vs | Seen wins | Ties (within 5%) | Seen loses | Geometric mean of Seen / other (min wall time) |
 |---|---:|---:|---:|---:|
 | Rust | 8 | 10 | 0 | 0.66x |
-| C++ | 9 | 8 | 1 | 0.80x |
-| Zig | 10 | 6 | 2 | 0.67x |
+| C++ | 10 | 7 | 1 | 0.80x |
+| Zig | 10 | 7 | 1 | 0.66x |
 
 ## CPU benchmarks: peak RSS (median)
 
 | Benchmark | Seen (MB) | Rust (MB) | C++ (MB) | Zig (MB) | C++ -ffast-math (MB) | Seen / Rust | Seen / C++ | Seen / Zig |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 01_matrix_mult | 25.8 | 26.1 | 27.7 | 26.6 | 27.9 | 0.99x | 0.93x | 0.97x |
-| 02_sieve | 85.1 | 86.2 | 94.4 | 85.4 | 93.3 | 0.99x | 0.90x | 1.00x |
-| 03_binary_trees | 33.8 | 34.1 | 36.0 | 34.4 | 36.1 | 0.99x | 0.94x | 0.98x |
-| 04_fasta | 383.2 | 383.8 | 385.3 | 383.8 | 385.5 | 1.00x | 0.99x | 1.00x |
-| 05_nbody | 1.9 | 2.4 | 4.0 | 2.5 | 4.0 | 0.79x | 0.48x | 0.77x |
-| 06_revcomp | 78.0 | 78.6 | 80.0 | 78.4 | 80.0 | 0.99x | 0.98x | 1.00x |
-| 07_mandelbrot | 1.9 | 2.2 | 4.0 | 2.2 | 3.9 | 0.85x | 0.47x | 0.86x |
+| 01_matrix_mult | 25.8 | 26.0 | 27.7 | 26.6 | 27.8 | 0.99x | 0.93x | 0.97x |
+| 02_sieve | 85.5 | 85.9 | 94.5 | 85.4 | 93.2 | 1.00x | 0.90x | 1.00x |
+| 03_binary_trees | 33.8 | 34.2 | 36.1 | 34.4 | 36.0 | 0.99x | 0.94x | 0.98x |
+| 04_fasta | 383.3 | 383.8 | 385.5 | 383.8 | 385.5 | 1.00x | 0.99x | 1.00x |
+| 05_nbody | 1.9 | 2.4 | 4.0 | 2.5 | 4.0 | 0.79x | 0.47x | 0.77x |
+| 06_revcomp | 78.0 | 78.6 | 80.1 | 78.3 | 80.0 | 0.99x | 0.97x | 1.00x |
+| 07_mandelbrot | 1.9 | 2.2 | 4.0 | 2.4 | 4.0 | 0.85x | 0.47x | 0.80x |
 | 08_lru_cache | 9.6 | 10.4 | 12.0 | 10.2 | 12.0 | 0.93x | 0.80x | 0.94x |
-| 09_json_serialize | 1.9 | 2.2 | 4.3 | 2.5 | 4.2 | 0.86x | 0.45x | 0.77x |
-| 10_http_echo | 1.9 | 2.2 | 4.0 | 2.5 | 3.9 | 0.88x | 0.48x | 0.78x |
-| 11_spectral_norm | 1.9 | 2.5 | 4.2 | 2.5 | 4.3 | 0.77x | 0.45x | 0.77x |
-| 12_fannkuch | 1.9 | 2.4 | 4.0 | 2.4 | 4.0 | 0.80x | 0.47x | 0.80x |
-| 13_great_circle | 2.5 | 2.8 | 4.3 | 2.4 | 4.5 | 0.88x | 0.57x | 1.01x |
-| 14_hyperbolic_pde | 2.7 | 3.1 | 4.6 | 2.7 | 5.1 | 0.86x | 0.59x | 0.99x |
-| 15_dft_spectrum | 2.4 | 3.2 | 4.7 | 2.4 | 4.8 | 0.77x | 0.52x | 1.01x |
-| 16_euler_totient | 1.9 | 2.2 | 4.0 | 2.4 | 4.1 | 0.87x | 0.47x | 0.79x |
-| 17_fibonacci | 1.9 | 2.2 | 4.0 | 2.4 | 4.0 | 0.88x | 0.48x | 0.79x |
+| 09_json_serialize | 1.9 | 2.2 | 4.3 | 2.5 | 4.3 | 0.88x | 0.45x | 0.77x |
+| 10_http_echo | 1.9 | 2.2 | 4.0 | 2.5 | 4.0 | 0.88x | 0.47x | 0.77x |
+| 11_spectral_norm | 1.9 | 2.2 | 4.3 | 2.5 | 4.2 | 0.86x | 0.45x | 0.77x |
+| 12_fannkuch | 1.9 | 2.2 | 4.1 | 2.4 | 4.0 | 0.87x | 0.46x | 0.79x |
+| 13_great_circle | 2.4 | 2.9 | 4.3 | 2.5 | 4.5 | 0.85x | 0.57x | 0.99x |
+| 14_hyperbolic_pde | 2.7 | 3.0 | 4.5 | 2.7 | 5.0 | 0.89x | 0.60x | 1.01x |
+| 15_dft_spectrum | 2.4 | 3.2 | 4.5 | 2.4 | 4.8 | 0.76x | 0.53x | 1.00x |
+| 16_euler_totient | 1.9 | 2.2 | 4.0 | 2.4 | 4.1 | 0.85x | 0.48x | 0.79x |
+| 17_fibonacci | 1.9 | 2.2 | 3.9 | 2.4 | 4.1 | 0.88x | 0.48x | 0.79x |
 | 18_lru_same_map | 9.5 | 10.0 | 11.5 | 10.0 | 11.5 | 0.95x | 0.83x | 0.95x |
 
 | Seen vs | Seen wins | Ties (within 5%) | Seen loses | Geometric mean of Seen / other (peak RSS) |
 |---|---:|---:|---:|---:|
-| Rust | 12 | 6 | 0 | 0.89x |
-| C++ | 16 | 2 | 0 | 0.63x |
+| Rust | 13 | 5 | 0 | 0.90x |
+| C++ | 16 | 2 | 0 | 0.62x |
 | Zig | 9 | 9 | 0 | 0.89x |
 
 ## CPU benchmarks: leftover memory at exit (median)
@@ -110,24 +110,24 @@ Anonymous resident memory (heap and stacks, not code) still held when the progra
 
 | Benchmark | Seen (MB) | Rust (MB) | C++ (MB) | Zig (MB) | C++ -ffast-math (MB) | Seen / Rust | Seen / C++ | Seen / Zig |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 01_matrix_mult | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 0.90x | 0.50x | 0.31x |
-| 02_sieve | 0.1 | 7.8 | 0.3 | 7.4 | 0.3 | 0.02x | 0.38x | 0.02x |
-| 03_binary_trees | 0.2 | 16.2 | 32.2 | 32.4 | 32.2 | 0.01x | 0.01x | 0.01x |
-| 04_fasta | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.12x | 0.61x | 0.39x |
-| 05_nbody | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 0.97x | 0.51x | 0.32x |
+| 01_matrix_mult | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 0.87x | 0.48x | 0.30x |
+| 02_sieve | 0.1 | 7.4 | 0.3 | 7.4 | 0.3 | 0.02x | 0.39x | 0.02x |
+| 03_binary_trees | 0.2 | 16.3 | 32.2 | 32.4 | 32.2 | 0.01x | 0.01x | 0.01x |
+| 04_fasta | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.16x | 0.63x | 0.40x |
+| 05_nbody | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 0.94x | 0.51x | 0.32x |
 | 06_revcomp | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.03x | 0.59x | 0.36x |
-| 07_mandelbrot | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.06x | 0.60x | 0.36x |
-| 08_lru_cache | 0.1 | 0.1 | 3.3 | 0.4 | 3.3 | 1.03x | 0.04x | 0.37x |
-| 09_json_serialize | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.06x | 0.58x | 0.36x |
-| 10_http_echo | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.03x | 0.59x | 0.36x |
-| 11_spectral_norm | 0.2 | 0.2 | 0.3 | 0.5 | 0.3 | 0.95x | 0.68x | 0.49x |
-| 12_fannkuch | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.03x | 0.59x | 0.36x |
-| 13_great_circle | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 0.94x | 0.55x | 0.34x |
-| 14_hyperbolic_pde | 0.3 | 0.3 | 0.3 | 0.5 | 0.4 | 1.26x | 0.93x | 0.67x |
-| 15_dft_spectrum | 0.2 | 0.3 | 0.3 | 0.5 | 0.3 | 0.97x | 0.72x | 0.51x |
-| 16_euler_totient | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.10x | 0.60x | 0.36x |
+| 07_mandelbrot | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.06x | 0.59x | 0.36x |
+| 08_lru_cache | 0.1 | 0.1 | 3.3 | 0.4 | 3.3 | 1.00x | 0.04x | 0.36x |
+| 09_json_serialize | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.10x | 0.60x | 0.37x |
+| 10_http_echo | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.06x | 0.60x | 0.37x |
+| 11_spectral_norm | 0.2 | 0.2 | 0.3 | 0.5 | 0.3 | 0.95x | 0.67x | 0.48x |
+| 12_fannkuch | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.03x | 0.60x | 0.36x |
+| 13_great_circle | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 0.91x | 0.55x | 0.34x |
+| 14_hyperbolic_pde | 0.3 | 0.2 | 0.3 | 0.5 | 0.4 | 1.28x | 0.94x | 0.67x |
+| 15_dft_spectrum | 0.2 | 0.3 | 0.3 | 0.5 | 0.4 | 0.97x | 0.72x | 0.51x |
+| 16_euler_totient | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.06x | 0.59x | 0.36x |
 | 17_fibonacci | 0.1 | 0.1 | 0.2 | 0.4 | 0.2 | 1.10x | 0.61x | 0.37x |
-| 18_lru_same_map | 0.2 | 0.1 | 0.2 | 0.4 | 0.2 | 2.10x | 1.15x | 0.70x |
+| 18_lru_same_map | 0.2 | 0.1 | 0.2 | 0.4 | 0.2 | 2.00x | 1.11x | 0.68x |
 
 ## Memory suite: wall time
 
@@ -135,27 +135,27 @@ These programs are sized to expose memory behaviour, not throughput; several fin
 
 | Benchmark | Seen min / median (s) | Rust min / median (s) | C++ min / median (s) | Zig min / median (s) | Seen / Rust | Seen / C++ | Seen / Zig |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| mem_alloc_churn | 0.319 / 0.320 | 0.345 / 0.348 | 0.351 / 0.353 | 0.336 / 0.337 | 0.92x | 0.91x | 0.95x |
-| mem_footprint | 0.099 / 0.102 | 0.130 / 0.132 | 0.103 / 0.104 | 0.114 / 0.115 | 0.76x | 0.96x | 0.87x |
-| mem_footprint[structs] | 0.050 / 0.050 | 0.051 / 0.051 | 0.048 / 0.048 | 0.053 / 0.053 | 0.98x | 1.04x | 0.94x |
-| mem_footprint[hashmap] | 0.018 / 0.018 | 0.026 / 0.026 | 0.033 / 0.033 | 0.020 / 0.020 | 0.70x | 0.55x | 0.92x |
-| mem_footprint[strings] | 0.028 / 0.028 | 0.047 / 0.047 | 0.023 / 0.023 | 0.039 / 0.039 | 0.59x | 1.24x | 0.71x |
-| mem_rss_return | 0.086 / 0.087 | 0.138 / 0.138 | 0.148 / 0.149 | 0.136 / 0.137 | 0.63x | 0.58x | 0.63x |
-| mem_arena | 0.519 / 0.519 | 0.343 / 0.347 | 0.334 / 0.335 | 0.462 / 0.463 | 1.51x | 1.55x | 1.12x |
-| mem_steady_state | 0.976 / 0.977 | 0.706 / 0.710 | 0.533 / 0.536 | 0.932 / 0.934 | 1.38x | 1.83x | 1.05x |
+| mem_alloc_churn | 0.320 / 0.321 | 0.358 / 0.360 | 0.354 / 0.355 | 0.336 / 0.336 | 0.89x | 0.90x | 0.95x |
+| mem_footprint | 0.097 / 0.098 | 0.125 / 0.126 | 0.105 / 0.106 | 0.115 / 0.115 | 0.77x | 0.92x | 0.84x |
+| mem_footprint[structs] | 0.051 / 0.051 | 0.051 / 0.052 | 0.048 / 0.048 | 0.054 / 0.054 | 0.99x | 1.05x | 0.94x |
+| mem_footprint[hashmap] | 0.018 / 0.018 | 0.026 / 0.026 | 0.033 / 0.033 | 0.020 / 0.020 | 0.71x | 0.55x | 0.93x |
+| mem_footprint[strings] | 0.028 / 0.029 | 0.049 / 0.051 | 0.022 / 0.024 | 0.041 / 0.042 | 0.58x | 1.26x | 0.68x |
+| mem_rss_return | 0.090 / 0.091 | 0.143 / 0.143 | 0.152 / 0.153 | 0.141 / 0.142 | 0.63x | 0.59x | 0.64x |
+| mem_arena | 0.525 / 0.528 | 0.350 / 0.351 | 0.338 / 0.339 | 0.466 / 0.468 | 1.50x | 1.55x | 1.13x |
+| mem_steady_state | 0.986 / 0.988 | 0.712 / 0.714 | 0.538 / 0.540 | 0.946 / 0.946 | 1.39x | 1.83x | 1.04x |
 
 ## Memory suite: peak RSS (median)
 
 | Benchmark | Seen (MB) | Rust (MB) | C++ (MB) | Zig (MB) | Seen / Rust | Seen / C++ | Seen / Zig |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| mem_alloc_churn | 6.8 | 7.5 | 9.3 | 7.5 | 0.91x | 0.73x | 0.91x |
-| mem_footprint | 231.9 | 231.2 | 232.9 | 231.2 | 1.00x | 1.00x | 1.00x |
-| mem_footprint[structs] | 231.9 | 231.2 | 232.9 | 231.2 | 1.00x | 1.00x | 1.00x |
-| mem_footprint[hashmap] | 35.8 | 36.4 | 42.6 | 36.3 | 0.98x | 0.84x | 0.98x |
+| mem_alloc_churn | 6.8 | 7.5 | 9.2 | 7.4 | 0.92x | 0.74x | 0.93x |
+| mem_footprint | 231.9 | 231.2 | 232.9 | 231.1 | 1.00x | 1.00x | 1.00x |
+| mem_footprint[structs] | 230.9 | 231.2 | 232.9 | 231.2 | 1.00x | 0.99x | 1.00x |
+| mem_footprint[hashmap] | 35.8 | 36.3 | 42.6 | 36.2 | 0.99x | 0.84x | 0.99x |
 | mem_footprint[strings] | 19.0 | 55.6 | 34.5 | 48.3 | 0.34x | 0.55x | 0.39x |
-| mem_rss_return | 156.0 | 215.7 | 217.4 | 215.7 | 0.72x | 0.72x | 0.72x |
-| mem_arena | 12.5 | 10.3 | 12.0 | 12.2 | 1.21x | 1.04x | 1.03x |
-| mem_steady_state | 7.6 | 12.2 | 11.5 | 10.6 | 0.62x | 0.66x | 0.72x |
+| mem_rss_return | 156.0 | 215.8 | 217.4 | 215.8 | 0.72x | 0.72x | 0.72x |
+| mem_arena | 12.5 | 10.3 | 12.0 | 12.2 | 1.22x | 1.04x | 1.03x |
+| mem_steady_state | 7.6 | 12.3 | 11.5 | 10.4 | 0.62x | 0.66x | 0.74x |
 
 ## Memory suite: leftover memory at exit (median)
 
@@ -163,14 +163,14 @@ Anonymous resident memory still held at the exit stop, after each program freed 
 
 | Benchmark | Seen (MB) | Rust (MB) | C++ (MB) | Zig (MB) | Seen / Rust | Seen / C++ | Seen / Zig |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| mem_alloc_churn | 0.4 | 0.2 | 0.3 | 0.5 | 1.55x | 1.11x | 0.80x |
+| mem_alloc_churn | 0.4 | 0.2 | 0.3 | 0.5 | 1.53x | 1.10x | 0.80x |
 | mem_footprint | 0.3 | 0.2 | 30.7 | 0.5 | 1.05x | 0.01x | 0.54x |
-| mem_footprint[structs] | 0.3 | 0.1 | 0.2 | 0.4 | 2.23x | 1.20x | 0.73x |
-| mem_footprint[hashmap] | 0.3 | 0.1 | 30.7 | 0.4 | 2.06x | 0.01x | 0.74x |
+| mem_footprint[structs] | 0.3 | 0.1 | 0.2 | 0.4 | 2.16x | 1.18x | 0.73x |
+| mem_footprint[hashmap] | 0.3 | 0.1 | 30.7 | 0.4 | 2.09x | 0.01x | 0.73x |
 | mem_footprint[strings] | 0.3 | 0.2 | 0.2 | 0.5 | 1.05x | 1.18x | 0.54x |
-| mem_rss_return | 0.3 | 0.2 | 0.3 | 0.5 | 1.06x | 0.76x | 0.56x |
+| mem_rss_return | 0.3 | 0.2 | 0.3 | 0.5 | 1.08x | 0.76x | 0.55x |
 | mem_arena | 0.4 | 0.1 | 0.2 | 0.7 | 3.10x | 1.68x | 0.52x |
-| mem_steady_state | 0.4 | 3.2 | 0.3 | 0.5 | 0.12x | 1.13x | 0.83x |
+| mem_steady_state | 0.4 | 3.2 | 0.3 | 0.5 | 0.12x | 1.12x | 0.81x |
 
 ## Memory suite: in-program RSS metrics (kB, median of runs)
 
@@ -180,89 +180,89 @@ Read by each program from `/proc/self/statm` at the named point. `*_delta_kb` is
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_before_kb | 2012 | 2492 | 3924 | 2312 |
-| rss_live_kb | 6188 | 7964 | 9592 | 7980 |
-| rss_end_kb | 7156 | 7964 | 9592 | 7980 |
-| rss_after_free_kb | 2288 | 2624 | 4248 | 2636 |
+| rss_before_kb | 2008 | 2500 | 3944 | 2308 |
+| rss_live_kb | 6184 | 7972 | 9612 | 7976 |
+| rss_end_kb | 7152 | 7972 | 9612 | 7976 |
+| rss_after_free_kb | 2284 | 2632 | 4268 | 2632 |
 
 ### mem_footprint
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_baseline_kb | 2028 | 2524 | 3944 | 2316 |
-| rss_structs_kb | 237656 | 236900 | 238516 | 236888 |
+| rss_baseline_kb | 2024 | 2520 | 3920 | 2316 |
+| rss_structs_kb | 237684 | 236896 | 238492 | 236888 |
 | rss_structs_delta_kb | 235524 | 234376 | 234376 | 234376 |
-| rss_after_structs_free_kb | 2168 | 2524 | 4140 | 2512 |
-| rss_hashmap_kb | 37000 | 37352 | 43644 | 37332 |
+| rss_after_structs_free_kb | 2164 | 2520 | 4116 | 2512 |
+| rss_hashmap_kb | 36996 | 37348 | 43620 | 37332 |
 | rss_hashmap_delta_kb | 34832 | 34828 | 39504 | 34820 |
-| rss_after_hashmap_free_kb | 2172 | 2532 | 35388 | 2512 |
-| rss_strings_kb | 34184 | 57224 | 66640 | 49452 |
+| rss_after_hashmap_free_kb | 2168 | 2528 | 35364 | 2512 |
+| rss_strings_kb | 34180 | 57220 | 66616 | 49452 |
 | rss_strings_delta_kb | 32012 | 54692 | 31252 | 46940 |
-| rss_after_strings_free_kb | 2172 | 2660 | 35388 | 2704 |
+| rss_after_strings_free_kb | 2168 | 2656 | 35364 | 2704 |
 
 ### mem_footprint[structs]
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_baseline_kb | 2028 | 2464 | 3928 | 2320 |
-| rss_structs_kb | 237684 | 236900 | 238500 | 236892 |
-| rss_structs_delta_kb | 235524 | 234376 | 234376 | 234376 |
-| rss_after_structs_free_kb | 2168 | 2524 | 4124 | 2516 |
+| rss_baseline_kb | 2028 | 2524 | 3952 | 2316 |
+| rss_structs_kb | 236664 | 236900 | 238524 | 236888 |
+| rss_structs_delta_kb | 234500 | 234376 | 234376 | 234376 |
+| rss_after_structs_free_kb | 2168 | 2524 | 4148 | 2512 |
 
 ### mem_footprint[hashmap]
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_baseline_kb | 2032 | 2484 | 3952 | 2320 |
-| rss_hashmap_kb | 37000 | 37352 | 43652 | 37336 |
+| rss_baseline_kb | 2024 | 2520 | 3952 | 2316 |
+| rss_hashmap_kb | 36992 | 37348 | 43652 | 37332 |
 | rss_hashmap_delta_kb | 34832 | 34828 | 39504 | 34820 |
-| rss_after_hashmap_free_kb | 2176 | 2532 | 35396 | 2516 |
+| rss_after_hashmap_free_kb | 2168 | 2528 | 35396 | 2512 |
 
 ### mem_footprint[strings]
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_baseline_kb | 2032 | 2524 | 3928 | 2320 |
-| rss_strings_kb | 17924 | 57216 | 35376 | 49456 |
+| rss_baseline_kb | 2028 | 2524 | 3920 | 2312 |
+| rss_strings_kb | 17920 | 57216 | 35368 | 49448 |
 | rss_strings_delta_kb | 15756 | 54692 | 31252 | 46940 |
-| rss_after_strings_free_kb | 2172 | 2656 | 4124 | 2708 |
+| rss_after_strings_free_kb | 2168 | 2656 | 4116 | 2700 |
 
 ### mem_rss_return
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_before_kb | 2016 | 2504 | 3944 | 2308 |
-| rss_peak_kb | 160060 | 221256 | 222892 | 221256 |
-| rss_after_free_kb | 2164 | 2636 | 4268 | 2632 |
+| rss_before_kb | 2012 | 2496 | 3948 | 2308 |
+| rss_peak_kb | 160056 | 221248 | 222896 | 221256 |
+| rss_after_free_kb | 2160 | 2628 | 4272 | 2632 |
 | rss_retained_kb | 148 | 132 | 324 | 324 |
 
 ### mem_arena
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_before_kb | 2024 | 2488 | 3928 | 2312 |
-| rss_arena_kb | 12040 | 10684 | 12384 | 12676 |
-| rss_after_free_kb | 2280 | 2488 | 4188 | 2872 |
+| rss_before_kb | 2024 | 2496 | 3948 | 2312 |
+| rss_arena_kb | 12040 | 10692 | 12404 | 12676 |
+| rss_after_free_kb | 2280 | 2496 | 4208 | 2872 |
 
 ### mem_steady_state
 
 | Metric | Seen | Rust | C++ | Zig |
 |---|---:|---:|---:|---:|
-| rss_before_kb | 2016 | 2520 | 3928 | 2324 |
-| rss_round_01_kb | 8196 | 10800 | 12000 | 10892 |
-| rss_round_05_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_10_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_15_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_20_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_25_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_30_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_35_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_40_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_45_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_round_50_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_steady_min_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_steady_max_kb | 8200 | 10800 | 12000 | 10892 |
-| rss_after_free_kb | 2300 | 5660 | 4252 | 2712 |
+| rss_before_kb | 2012 | 2516 | 3944 | 2324 |
+| rss_round_01_kb | 8192 | 10792 | 12016 | 10892 |
+| rss_round_05_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_10_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_15_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_20_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_25_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_30_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_35_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_40_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_45_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_round_50_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_steady_min_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_steady_max_kb | 8196 | 10792 | 12016 | 10892 |
+| rss_after_free_kb | 2296 | 5652 | 4268 | 2712 |
 
 ## Where Rust, C++ or Zig beat Seen
 
@@ -270,16 +270,15 @@ Every program and measure where a rival is better than Seen by more than 5% (wal
 
 | Benchmark | Measure | Better language | Seen vs it | Seen / it |
 |---|---|---|---|---:|
-| 02_sieve | wall time | Zig | 0.316 s vs 0.292 s | 1.08x |
-| 05_nbody | wall time | Zig | 0.859 s vs 0.547 s | 1.57x |
-| 15_dft_spectrum | wall time | C++ | 0.345 s vs 0.294 s | 1.17x |
-| mem_footprint[strings] | wall time | C++ | 0.028 s vs 0.023 s | 1.24x |
-| mem_arena | wall time | Rust | 0.519 s vs 0.343 s | 1.51x |
-| mem_arena | wall time | C++ | 0.519 s vs 0.334 s | 1.55x |
-| mem_arena | wall time | Zig | 0.519 s vs 0.462 s | 1.12x |
-| mem_arena | peak RSS | Rust | 12.5 MB vs 10.3 MB | 1.21x |
-| mem_steady_state | wall time | Rust | 0.976 s vs 0.706 s | 1.38x |
-| mem_steady_state | wall time | C++ | 0.976 s vs 0.533 s | 1.83x |
+| 05_nbody | wall time | Zig | 0.861 s vs 0.548 s | 1.57x |
+| 15_dft_spectrum | wall time | C++ | 0.347 s vs 0.296 s | 1.17x |
+| mem_footprint[strings] | wall time | C++ | 0.028 s vs 0.022 s | 1.26x |
+| mem_arena | wall time | Rust | 0.525 s vs 0.350 s | 1.50x |
+| mem_arena | wall time | C++ | 0.525 s vs 0.338 s | 1.55x |
+| mem_arena | wall time | Zig | 0.525 s vs 0.466 s | 1.13x |
+| mem_arena | peak RSS | Rust | 12.5 MB vs 10.3 MB | 1.22x |
+| mem_steady_state | wall time | Rust | 0.986 s vs 0.712 s | 1.39x |
+| mem_steady_state | wall time | C++ | 0.986 s vs 0.538 s | 1.83x |
 
 ## Checksums
 
