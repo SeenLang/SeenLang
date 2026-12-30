@@ -86,11 +86,16 @@ fun main() {
 EOF
 
 "$COMPILER" compile "$WORK_DIR/inline_hints.seen" "$WORK_DIR/inline_hints" --emit-llvm --fast > "$WORK_DIR/inline.compile.log" 2>&1
-IR_DIR="$(sed -n 's/.*Emitted module IR directory: //p' "$WORK_DIR/inline.compile.log" | tail -1)"
-[ -n "$IR_DIR" ] && [ -d "$IR_DIR" ] || { echo "FAIL: missing emitted IR dir" >&2; cat "$WORK_DIR/inline.compile.log" >&2; exit 1; }
-grep -rn "forcedHelper" "$IR_DIR"/*.ll | grep -q "alwaysinline" || { echo "FAIL: @always_inline did not emit alwaysinline" >&2; exit 1; }
-grep -rn "hintedHelper" "$IR_DIR"/*.ll | grep -q "inlinehint" || { echo "FAIL: @inline did not emit inlinehint" >&2; exit 1; }
-echo "PASS: @always_inline -> alwaysinline and @inline -> inlinehint"
+OPT_LL="$WORK_DIR/inline_hints.module0.opt.ll"
+[ -f "$OPT_LL" ] || { echo "FAIL: missing $OPT_LL" >&2; cat "$WORK_DIR/inline.compile.log" >&2; exit 1; }
+grep -E "define .*@forcedHelper\(" "$OPT_LL" | grep -q "alwaysinline" || { echo "FAIL: @always_inline did not emit alwaysinline" >&2; grep -n "forcedHelper" "$OPT_LL" >&2; exit 1; }
+grep -E "define .*@hintedHelper\(" "$OPT_LL" | grep -q "inlinehint" || { echo "FAIL: @inline did not emit inlinehint" >&2; grep -n "hintedHelper" "$OPT_LL" >&2; exit 1; }
+"$COMPILER" compile "$WORK_DIR/inline_hints.seen" "$WORK_DIR/inline_hints_rel" --emit-llvm --release > "$WORK_DIR/inline_rel.compile.log" 2>&1
+REL_LL="$WORK_DIR/inline_hints_rel.module0.opt.ll"
+if grep -q "call i64 @forcedHelper(" "$REL_LL"; then
+    echo "FAIL: @always_inline forcedHelper was not inlined in release IR" >&2; exit 1
+fi
+echo "PASS: @always_inline -> alwaysinline (inlined in release) and @inline -> inlinehint"
 
 # 3. Near-miss decorator misspelling diagnostic
 cat > "$WORK_DIR/typo_decorator.seen" <<'EOF'
