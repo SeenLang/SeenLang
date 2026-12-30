@@ -2061,6 +2061,7 @@ fun parserContextualIdentifierTypeStrs() r: Array<String> {
         g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordOverride.toString())
         g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordPub.toString())
         g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordComptime.toString())
+        g_parserContextualIdentifierTypeStrs.push(SeenTokenType.KeywordNeeds.toString())
     }
     return g_parserContextualIdentifierTypeStrs
 }
@@ -7106,7 +7107,30 @@ class RealParser {
     Function or method body for the full parse: `{ block }`, `= expr`,
     `=> expr`, or none (declaration).
     ///
+    fun parseOptionalNeedsEffectsClause() r: Void {
+        if checkToken(SeenTokenType.KeywordNeeds) or
+            (checkToken(SeenTokenType.Identifier) and peek().getValue() == "needs") {
+            advance()
+            if matchTokenStr(SeenTokenType.LeftBrace) {
+                let ann = AnnotationNode.new("needs")
+                while not checkToken(SeenTokenType.RightBrace) and not isAtEnd() {
+                    if checkNameLikeToken() {
+                        ann.addArgument(advance().getValue())
+                    } else {
+                        advance()
+                    }
+                    if not matchTokenStr(SeenTokenType.Comma) {
+                        break
+                    }
+                }
+                consume(SeenTokenType.RightBrace, "Expected '}' after needs effects list")
+                this.lastFunction.decorators.push(ann)
+            }
+        }
+    }
+
     fun parseFunctionBodyIntoLastFunction() r: Void {
+        parseOptionalNeedsEffectsClause()
         parseCurrentFunctionWhereConstraints()
         if checkToken(SeenTokenType.Equal) {
             parseExpressionBodyIntoLastFunction()
@@ -7125,6 +7149,7 @@ class RealParser {
     body and mark the function as having a body.
     ///
     fun skipAnyFunctionBodyAndMarkDeclaration() r: Bool {
+        parseOptionalNeedsEffectsClause()
         parseCurrentFunctionWhereConstraints()
         if checkToken(SeenTokenType.Equal) {
             noteExpressionResult()
@@ -7698,6 +7723,7 @@ class RealParser {
                 if matchTokenStr(SeenTokenType.Colon) {
                     parseReturnConventionField()
                     parseTypeNodeIntoScratch()
+                    parseOptionalNeedsEffectsClause()
                     return
                 }
             }
@@ -7706,8 +7732,10 @@ class RealParser {
         if matchTokenStr(SeenTokenType.Arrow) {
             parseReturnConventionField()
             parseTypeNodeIntoScratch()
+            parseOptionalNeedsEffectsClause()
             return
         }
+        parseOptionalNeedsEffectsClause()
         // Support colon return type syntax: fun foo(): Int { ... }
         if matchTokenStr(SeenTokenType.Colon) {
             parseReturnConventionField()

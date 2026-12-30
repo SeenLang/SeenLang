@@ -123,6 +123,7 @@ enum SeenTokenType {
     KeywordInline,    // inline (121)
     KeywordLoop,      // loop (122)
     KeywordEffect,    // effect (123)
+    KeywordNeeds,     // needs (124)
 }
 
 fun getLeftParenType() r: SeenTokenType {

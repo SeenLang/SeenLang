@@ -2332,6 +2332,348 @@ fun regionCheckProgram(ctx: RegionCheckContext, registry: SemanticDeclarationReg
     }
 }
 
+// ---- 0.28.0 Typed Effects, Structured Concurrency, and Comptime Effect Checks ----
+
+fun fnDeclaredEffectsList(fn: FunctionNode) r: Array<String> {
+    let out = Array<String>()
+    var i = 0
+    while i < fn.decorators.length() {
+        let dec = fn.decorators[i]
+        if dec.name == "needs" or dec.name == "effect" {
+            var a = 0
+            while a < dec.arguments.length() {
+                let eff = dec.arguments[a].trim()
+                if eff != "" and not out.contains(eff) {
+                    out.push(eff)
+                }
+                a = a + 1
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fun fnHasExplicitEffectHandlerParam(fn: FunctionNode, eff: String) r: Bool {
+    let lowerEff = eff.toLowerCase()
+    var i = 0
+    while i < fn.params.length() {
+        let ptype = fn.params[i].paramType.typeName.toLowerCase()
+        if ptype.contains(lowerEff) and (ptype.contains("handler") or ptype.contains("fake") or ptype.contains("context")) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun collectCallsInExpr(expr: ParserExpressionNode, stLine: Int, stCol: Int, outNames: Array<String>, outLines: Array<Int>, outCols: Array<Int>) r: Void {
+    if expr.kind == "" { return }
+    if expr.kind == "Call" or expr.kind == "MethodCall" {
+        if expr.callee != "" {
+            outNames.push(expr.callee)
+            outLines.push(stLine)
+            outCols.push(stCol)
+        }
+    }
+    var i = 0
+    while i < expr.operands.length() {
+        collectCallsInExpr(expr.operands[i], stLine, stCol, outNames, outLines, outCols)
+        i = i + 1
+    }
+    var a = 0
+    while a < expr.arguments.length() {
+        collectCallsInExpr(expr.arguments[a], stLine, stCol, outNames, outLines, outCols)
+        a = a + 1
+    }
+}
+
+fun collectCallsInBlock(block: BlockNode, outNames: Array<String>, outLines: Array<Int>, outCols: Array<Int>) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let st = block.statements[i]
+        let sl = st.line
+        let sc = st.column
+        collectCallsInExpr(st.expression, sl, sc, outNames, outLines, outCols)
+        collectCallsInExpr(st.initializer, sl, sc, outNames, outLines, outCols)
+        collectCallsInExpr(st.condition, sl, sc, outNames, outLines, outCols)
+        collectCallsInExpr(st.returnValue, sl, sc, outNames, outLines, outCols)
+        collectCallsInBlock(st.thenBranch, outNames, outLines, outCols)
+        collectCallsInBlock(st.elseBranch, outNames, outLines, outCols)
+        collectCallsInBlock(st.loopBody, outNames, outLines, outCols)
+        i = i + 1
+    }
+}
+
+fun checkTypedEffectsFn(ctx: RegionCheckContext, fn: FunctionNode, effectFnNames: Array<String>, effectFnLists: Array<String>) r: Void {
+    let declared = fnDeclaredEffectsList(fn)
+    let callNames = Array<String>()
+    let callLines = Array<Int>()
+    let callCols = Array<Int>()
+    collectCallsInBlock(fn.body, callNames, callLines, callCols)
+    var ci = 0
+    while ci < callNames.length() {
+        let callee = callNames[ci]
+        var fi = 0
+        while fi < effectFnNames.length() {
+            if effectFnNames[fi] == callee {
+                let reqList = effectFnLists[fi].split("|")
+                var ri = 0
+                while ri < reqList.length() {
+                    let eff = reqList[ri]
+                    if eff != "" and not declared.contains(eff) and not fnHasExplicitEffectHandlerParam(fn, eff) {
+                        ctx.line = callLines[ci]
+                        ctx.column = callCols[ci]
+                        ctx.report("E_EFFECT_MISSING",
+                            "function '" + fn.name + "' calls '" + callee + "' which requires effect '" + eff +
+                            "', but '" + fn.name + "' does not declare 'needs { " + eff + " }'; " +
+                            "help: add 'needs { " + eff + " }' to '" + fn.name + "' or pass an explicit/fake '" + eff + "' handler")
+                    }
+                    ri = ri + 1
+                }
+            }
+            fi = fi + 1
+        }
+        ci = ci + 1
+    }
+}
+
+fun checkTypedEffectsProgram(ctx: RegionCheckContext, program: ProgramNode) r: Void {
+    let effectFnNames = Array<String>()
+    let effectFnLists = Array<String>()
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Function" {
+            let fn = program.items[i].function
+            let effs = fnDeclaredEffectsList(fn)
+            if effs.length() > 0 {
+                var joined = ""
+                var e = 0
+                while e < effs.length() {
+                    joined = joined + effs[e] + "|"
+                    e = e + 1
+                }
+                effectFnNames.push(fn.name)
+                effectFnLists.push(joined)
+            }
+        } else if program.items[i].itemType == "Class" {
+            let cls = program.items[i].classNode
+            var m = 0
+            while m < cls.methods.length() {
+                let fn = cls.methods[m]
+                let effs = fnDeclaredEffectsList(fn)
+                if effs.length() > 0 {
+                    var joined = ""
+                    var e = 0
+                    while e < effs.length() {
+                        joined = joined + effs[e] + "|"
+                        e = e + 1
+                    }
+                    effectFnNames.push(fn.name)
+                    effectFnLists.push(joined)
+                    effectFnNames.push(cls.name + "." + fn.name)
+                    effectFnLists.push(joined)
+                }
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+    if effectFnNames.length() == 0 { return }
+    i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Function" {
+            checkTypedEffectsFn(ctx, program.items[i].function, effectFnNames, effectFnLists)
+        } else if program.items[i].itemType == "Class" {
+            let cls = program.items[i].classNode
+            var m = 0
+            while m < cls.methods.length() {
+                checkTypedEffectsFn(ctx, cls.methods[m], effectFnNames, effectFnLists)
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun isScopedTaskSpawnExpr(expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "Call" and expr.kind != "MethodCall" { return false }
+    if expr.callee == "spawnScoped" or expr.callee == "TaskHandle.spawn" or
+        expr.callee == "ScopedTask.spawn" or expr.callee == "spawnTask" or
+        expr.callee.endsWith(".spawnScoped") {
+        return true
+    }
+    if expr.callee == "spawn" {
+        if expr.literalValue == "TaskHandle" or expr.literalValue == "ScopedTask" or expr.literalValue == "scope" {
+            return true
+        }
+        if expr.operands.length() > 0 {
+            let recv = expr.operands[0].variableName
+            if recv == "TaskHandle" or recv == "ScopedTask" or recv == "scope" {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fun exprConsumesTaskHandle(expr: ParserExpressionNode, handleName: String) r: Bool {
+    if expr.kind == "" { return false }
+    if (expr.kind == "MethodCall" or expr.kind == "Call") and
+        (expr.callee == "join" or expr.callee == "cancel" or expr.callee == "awaitJoin" or
+         expr.callee == handleName + ".join" or expr.callee == handleName + ".cancel") {
+        if expr.literalValue == handleName { return true }
+        var i = 0
+        while i < expr.operands.length() {
+            if expr.operands[i].variableName == handleName { return true }
+            i = i + 1
+        }
+        var a = 0
+        while a < expr.arguments.length() {
+            if expr.arguments[a].variableName == handleName { return true }
+            a = a + 1
+        }
+        if expr.callee.startsWith(handleName + ".") { return true }
+    }
+    var i = 0
+    while i < expr.operands.length() {
+        if exprConsumesTaskHandle(expr.operands[i], handleName) { return true }
+        i = i + 1
+    }
+    var a = 0
+    while a < expr.arguments.length() {
+        if exprConsumesTaskHandle(expr.arguments[a], handleName) { return true }
+        a = a + 1
+    }
+    return false
+}
+
+fun blockConsumesTaskHandle(block: BlockNode, handleName: String) r: Bool {
+    var i = 0
+    while i < block.statements.length() {
+        let st = block.statements[i]
+        if exprConsumesTaskHandle(st.expression, handleName) or
+            exprConsumesTaskHandle(st.initializer, handleName) or
+            exprConsumesTaskHandle(st.returnValue, handleName) or
+            blockConsumesTaskHandle(st.thenBranch, handleName) or
+            blockConsumesTaskHandle(st.elseBranch, handleName) or
+            blockConsumesTaskHandle(st.loopBody, handleName) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fun checkStructuredConcurrencyBlock(ctx: RegionCheckContext, block: BlockNode) r: Void {
+    let handles = Array<String>()
+    let handleLines = Array<Int>()
+    let handleCols = Array<Int>()
+    let joined = Array<Int>()
+    var i = 0
+    while i < block.statements.length() {
+        let st = block.statements[i]
+        if (st.kind == "Let" or st.kind == "Var") and st.variableName != "" and st.variableName != "_" {
+            if isScopedTaskSpawnExpr(st.initializer) {
+                handles.push(st.variableName)
+                handleLines.push(st.line)
+                handleCols.push(st.column)
+                joined.push(0)
+            }
+        }
+        if st.kind == "Return" and st.returnValue.variableName != "" {
+            var hi = 0
+            while hi < handles.length() {
+                if handles[hi] == st.returnValue.variableName {
+                    ctx.line = st.line
+                    ctx.column = st.column
+                    ctx.report("E_TASK_ESCAPE",
+                        "scoped task handle '" + handles[hi] + "' escapes its lexical scope via return; " +
+                        "help: call '" + handles[hi] + ".join()' or '" + handles[hi] + ".cancel()' before returning")
+                    joined[hi] = 1
+                }
+                hi = hi + 1
+            }
+        }
+        var hi = 0
+        while hi < handles.length() {
+            if joined[hi] == 0 {
+                if exprConsumesTaskHandle(st.expression, handles[hi]) or
+                    exprConsumesTaskHandle(st.initializer, handles[hi]) or
+                    blockConsumesTaskHandle(st.thenBranch, handles[hi]) or
+                    blockConsumesTaskHandle(st.elseBranch, handles[hi]) or
+                    blockConsumesTaskHandle(st.loopBody, handles[hi]) {
+                    joined[hi] = 1
+                }
+            }
+            hi = hi + 1
+        }
+        checkStructuredConcurrencyBlock(ctx, st.thenBranch)
+        checkStructuredConcurrencyBlock(ctx, st.elseBranch)
+        checkStructuredConcurrencyBlock(ctx, st.loopBody)
+        i = i + 1
+    }
+    var hi = 0
+    while hi < handles.length() {
+        if joined[hi] == 0 {
+            ctx.line = handleLines[hi]
+            ctx.column = handleCols[hi]
+            ctx.report("E_TASK_UNJOINED",
+                "scoped task handle '" + handles[hi] + "' was not joined or cancelled before leaving its scope; " +
+                "help: call '" + handles[hi] + ".join()' to await completion or '" + handles[hi] + ".cancel()' before scope exit")
+        }
+        hi = hi + 1
+    }
+}
+
+fun checkStructuredConcurrencyProgram(ctx: RegionCheckContext, program: ProgramNode) r: Void {
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Function" {
+            checkStructuredConcurrencyBlock(ctx, program.items[i].function.body)
+        } else if program.items[i].itemType == "Class" {
+            let cls = program.items[i].classNode
+            var m = 0
+            while m < cls.methods.length() {
+                checkStructuredConcurrencyBlock(ctx, cls.methods[m].body)
+                m = m + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+fun checkComptimeEffectsProgram(ctx: RegionCheckContext, program: ProgramNode) r: Void {
+    var i = 0
+    while i < program.items.length() {
+        if program.items[i].itemType == "Function" {
+            let fn = program.items[i].function
+            if fn.hasDecorator("comptime") {
+                let declared = fnDeclaredEffectsList(fn)
+                if not declared.contains("Fs") {
+                    let callNames = Array<String>()
+                    let callLines = Array<Int>()
+                    let callCols = Array<Int>()
+                    collectCallsInBlock(fn.body, callNames, callLines, callCols)
+                    var ci = 0
+                    while ci < callNames.length() {
+                        let c = callNames[ci]
+                        if c == "readText" or c == "readFile" or c == "fileExists" or c == "writeText" {
+                            ctx.line = callLines[ci]
+                            ctx.column = callCols[ci]
+                            ctx.report("E_COMPTIME_EFFECT",
+                                "comptime function '" + fn.name + "' calls filesystem operation '" + c +
+                                "' without declaring 'needs { Fs }'; help: add 'needs { Fs }' to declare explicit compile-time filesystem access")
+                        }
+                        ci = ci + 1
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
 // Entry point called from checkLexicalSemanticModule for every module that
 // is not on the temporary unmigrated list.
 fun checkRegionsModule(program: ProgramNode, moduleName: String, file: String,
@@ -2339,6 +2681,9 @@ fun checkRegionsModule(program: ProgramNode, moduleName: String, file: String,
 
     let ctx = RegionCheckContext.new(moduleName, file)
     regionCheckProgram(ctx, registry, program)
+    checkTypedEffectsProgram(ctx, program)
+    checkStructuredConcurrencyProgram(ctx, program)
+    checkComptimeEffectsProgram(ctx, program)
     return ctx.diagnostics
 }
 

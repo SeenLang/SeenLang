@@ -5,18 +5,52 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0] - 2026-12-31
+
+### Added
+- **Typed effects (`needs { Gpu, Fs, Net, Clock }`)** *(compiler core; handlers in existing packages)*:
+  - Functions and methods declare required effects via `needs { ... }` (multilingual across all 7 language packs: English `needs`, Arabic `يحتاج`, Spanish `necesita`, Filipino `kailangan`, Japanese `必要`, Russian `требует`, Chinese `需要`).
+  - Calling an effectful function from a pure function is a compile-time error (`E_EFFECT_MISSING`) naming the exact callee, missing effect, and fix suggestion (`add 'needs { ... }' or pass an explicit/fake handler`).
+  - Zero runtime cost: effects are completely erased before LLVM IR emission (verified via identical IR diff).
+  - Example: `fun submit() r: Void needs { Gpu } { ... }`
+  - Existing package handlers: `seen/compute` (`0.2.0`), `seen/cuda` (`0.2.0`), `seen/vulkan-compute` (`0.2.0`) for `Gpu`; `seen/platform-linux`, `seen/platform-windows`, `seen/platform-darwin`, `seen/platform-web` (`0.2.0`) for `Fs`/`Net`/`Clock`; `seen/hot-reload` (`0.2.0`) validates reload effect declarations (`reloadEffectsCompatible`).
+- **Structured concurrency enforcement** *(compiler core + `seen_std/src/core/task_handle.seen` + `seen_std/src/async/concurrency.seen`)*:
+  - `TaskHandle` / `CancelToken` core types with parent-to-child cancellation propagation.
+  - Compiler enforces lexical scope lifetime for scoped task handles (`E_TASK_ESCAPE` on return/escape, `E_TASK_UNJOINED` on drop without `.join()` or `.cancel()`, with rustc-style `help:` fix suggestions).
+  - Stdlib concurrency utilities in `seen_std/src/async/concurrency.seen`: `BoundedIntChannel`, `ScopedThreadPool`, and `WorkStealingDeque`.
+- **Linear types adoption** *(compiler core `@linear`; adopted in existing packages)*:
+  - Adopted `@linear` resource handles in `seen/vk` (`0.2.0`: `LinearVkBuffer`, `LinearVkImage`, `LinearVkHandle`), `seen/compute` (`0.2.0`: `LinearGpuBuffer`), and `seen/audio` (`0.2.0`: `LinearAudioStream`).
+- **Comptime effect discipline** *(compiler core)*:
+  - `@comptime` functions calling filesystem operations without declaring `needs { Fs }` fail at compile time with `E_COMPTIME_EFFECT` and fix suggestions.
+- **Derive serialization with versioned schemas** *(codegen in compiler; canonical traits in `seen_std/src/core/serde.seen`; formats in new `seen/serde-json` & `seen/serde-bin`; adopted in `seen/voxel` & `seen/safetensors`)*:
+  - Added canonical `Serialize`, `Deserialize`, and `SerdeError` definitions in `seen_std/src/core/serde.seen` (no format implementations in stdlib).
+  - `@derive(Serialize, Deserialize)` now generates `schemaVersion()`, `toVersionedBytes()`, and `fromVersionedBytes(data, expectedVersion)` (failing cleanly with `null` on corrupted or version-mismatched payloads).
+  - New packages `seen/serde-json` (`0.1.0`) and `seen/serde-bin` (`0.1.0`).
+  - Adopted in `seen/voxel` (`0.2.0`: `VoxelChunkRecord`) and `seen/safetensors` (`0.2.0`: `SafetensorsHeaderEntry`).
+- **Sanitizer + fuzzing integration** *(toolchain; corpus/minimizer/runner in new `seen/fuzz` package)*:
+  - `seen fuzz` now accepts `--sanitize=address|undefined|thread|memory` to catch memory errors alongside coverage-guided crash finding.
+  - New package `seen/fuzz` (`0.1.0`): `FuzzCorpus`, `shrinkCandidates` minimizer, and `FuzzRunConfig`/`FuzzRunSummary`.
+- **Compiler speedups** *(compiler core)*:
+  - **Native ELF runtime objects in `--fast` mode**: `seen_runtime.o`, `seen_region.o`, and TEE runtime objects now compile without `-flto=thin` in `--fast` mode, enabling `wild` and `mold` linking out of the box and eliminating ThinLTO link overhead on fast dev builds.
+  - **Precompiled stdlib declaration interface cache (`.siface`)**: caches stripped stdlib module declarations keyed by compiler version + source content hash with automatic fallback on stale/corrupt interfaces and `iface_hits`/`iface_misses` reporting in `--timings` and build traces.
+- **VS Code extension (`vscode-seen`)**: added highlighting for `needs`, `f32x8`/`f32x16`/`i32x8`/`i32x16`/`f64x4`, `TaskHandle`, `CancelToken`, `SerdeError`, `Serialize`, and `Deserialize`.
+- Added regression test `tests/misc_root_tests/seen_0280_features.sh`.
+
 ## [0.27.0] - 2026-12-30
 
 ### Added
 - **Compile-speedup backend pipeline (`--backend=auto|tpde|inprocess|llvm`)**:
-  - **TPDE-LLVM (`tpde-llc`) fast-mode backend**: compiles Seen LLVM IR directly to native x86-64 object files for non-deterministic `--fast` builds (auto-detected via `SEEN_TPDE_LLC`, `.seen/toolchains/tpde/bin/tpde-llc`, or `PATH`) with automatic fallback to `opt`+`llc` on unsupported IR constructs.
-  - **In-process `libLLVM` C API bridge (`seen_runtime/seen_llvm_bridge.c`)**: dynamically loads `libLLVM.so` via `dlopen` (zero hard link-time LLVM dependency) to optimize and emit native object files in-process for small `--fast` builds (`16 ms` vs `39 ms` Pass 2b on single-module builds, eliminating subprocess startup overhead).
-- **Binary LLVM bitcode pipeline**: Pass 2b, Pass 2.5 cross-module full-release LTO, and `seen run` JIT now pass binary `.bc` bitcode instead of textual `.ll` IR between LLVM tools whenever `--emit-llvm` is not requested, and collapse redundant `--thinlto-bc` passes when Polly is inactive.
+  - **TPDE-LLVM (`tpde-llc`) fast-mode backend**: compiles Seen LLVM IR directly to native x86-64 object files for non-deterministic `--fast` builds (auto-detected via `SEEN_TPDE_LLC`, `.seen/toolchains/tpde/bin/tpde-llc`, or `PATH`, preceded by `opt -passes=globaldce` to strip unreferenced internal ABI wrappers) with automatic fallback to `opt`+`llc` on unsupported IR constructs.
+  - **In-process `libLLVM` C API bridge (`seen_runtime/seen_llvm_bridge.c`)**: dynamically loads `libLLVM.so` via `dlopen` (zero hard link-time LLVM dependency) to optimize and emit native object files in-process for small `--fast` builds (`16 ms` vs `39 ms` Pass 2b on single-module builds, eliminating subprocess startup overhead). Automatically falls back to `llc`/`tpde` for modules registering `@llvm.global_ctors`/`@llvm.global_dtors` (preserving ELF `.init_array`) and uses short-string-safe `seen_str_len`/`seen_str_ptr` accessors.
+- **Binary LLVM bitcode pipeline**: Pass 2b, Pass 2.5 single-module and cross-module full-release LTO, and `seen run` JIT now pass binary `.bc` bitcode instead of textual `.ll` IR between LLVM tools whenever `--emit-llvm` is not requested, and collapse redundant `--thinlto-bc` passes when Polly is inactive.
 - **Fast Linux linker selection (`--linker=lld|mold|wild` / `SEEN_LINKER`)**: non-deterministic `--fast` builds automatically prefer `wild` → `mold` → `lld`.
 - **Phase timing instrumentation (`--timings`)**: prints per-phase Pass 2b (backend + module count) and Pass 3 (link + object count) durations in milliseconds.
 - Added regression test `tests/misc_root_tests/seen_compile_speedups_0270.sh`.
 
 ## [0.26.2] - 2026-12-30
+
+### Changed
+- Refreshed 18-benchmark CPU speed and peak RSS comparison charts in `README.md` (`docs/images/benchmarks-cpu-speed.png`, `docs/images/benchmarks-memory-rss.png`) against Rust (8W/10T/0L, `0.66x` geomean), C++ (10W/7T/1L, `0.80x`), and Zig (10W/7T/1L, `0.66x`) with zero RSS losses.
 
 ### Fixed
 - **SIMD integer vector shifts and bitwise operators (`i32x4` / `i32x8` / `i32x16`)**: `<<` and `>>` now lower to vector `shl` / `ashr` with lane-wise `& 31` masking for both vector shift amounts (`i32x8 << i32x8`) and scalar shift amounts (`i32x8 << 2`), fixing invalid scalar `i64` IR emission (`core.003c.invalid`) in `compiler_seen/src/codegen/ir_binary_expr.seen` and `compiler_seen/src/typechecker/local_types.seen`. Vector `&`, `|`, `^` are also lowered directly.

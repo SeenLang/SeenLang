@@ -60,7 +60,7 @@
         },
         {
           "name": "keyword.other.seen",
-          "match": "\\b(as|is|in|out|where|by|constructor|init|crossinline|noinline|vararg|dynamic|send|to|from|request|reply|effect|state|computed|uiEffect|actor|receive|spawn|select|lazy|observable|region|arena|move|borrow|ref|own|transmute|gpu|parallel_for|scope|cancel|detached|emit|delay)\\b"
+          "match": "\\b(as|is|in|out|where|by|constructor|init|crossinline|noinline|vararg|dynamic|send|to|from|request|reply|effect|needs|state|computed|uiEffect|actor|receive|spawn|select|lazy|observable|region|arena|move|borrow|ref|own|transmute|gpu|parallel_for|scope|cancel|detached|emit|delay)\\b"
         },
         {
           "name": "keyword.operator.word.seen",
@@ -76,11 +76,11 @@
       "patterns": [
         {
           "name": "support.type.primitive.seen",
-          "match": "\\b(bool|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64|char|string|str|unit|never|any|void|i8x16|i16x8|i32x4|i64x2|f32x4|f64x2)\\b"
+          "match": "\\b(bool|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64|char|string|str|unit|never|any|void|i8x16|i16x8|i32x4|i32x8|i32x16|i64x2|f32x4|f32x8|f32x16|f64x2|f64x4)\\b"
         },
         {
           "name": "support.type.collection.seen",
-          "match": "\\b(Array|List|Vec|Map|HashMap|StringHashMap|BTreeMap|Set|HashSet|BTreeSet|Option|Result|Box|Rc|Arc|LinkedList|SmallVec|ByteArray|ByteBuffer|Int32Buffer|Int64Buffer|Float32Buffer|Float64Buffer|StringBuilder|StringBuffer|IntPriorityQueue|FloatPriorityQueue|Buffer|Uniform|Image|Channel|AtomicInt|Mutex|RwLock|Barrier|ThreadLocal|AllocError|MemoryStats)\\b"
+          "match": "\\b(Array|List|Vec|Map|HashMap|StringHashMap|BTreeMap|Set|HashSet|BTreeSet|Option|Result|Box|Rc|Arc|LinkedList|SmallVec|ByteArray|ByteBuffer|Int32Buffer|Int64Buffer|Float32Buffer|Float64Buffer|StringBuilder|StringBuffer|IntPriorityQueue|FloatPriorityQueue|Buffer|Uniform|Image|Channel|AtomicInt|Mutex|RwLock|Barrier|ThreadLocal|AllocError|MemoryStats|TaskHandle|CancelToken|SerdeError|Serialize|Deserialize)\\b"
         },
         {
           "name": "support.type.nullable.seen",

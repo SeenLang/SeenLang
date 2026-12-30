@@ -2799,6 +2799,58 @@ fun printFrontendWarningsForCompilePath(frontend: FrontendResult,
     }
 }
 
+var g_stdlibIfaceHits: Int = 0
+var g_stdlibIfaceMisses: Int = 0
+
+fun isStdlibModulePath(path: String) r: Bool {
+    return path.contains("/seen_std/src/") or path.contains("/lib/seen/std/") or path.startsWith("seen_std/src/")
+}
+
+fun stripFunctionBodiesForIface(source: String) r: String {
+    let out = StringBuilder.new()
+    out.append("// seen-siface-v1\n")
+    let lines = source.split("\n")
+    var i = 0
+    var depth = 0
+    var inFunBody = false
+    while i < lines.length() {
+        let line = lines[i]
+        let trimmed = line.trim()
+        if not inFunBody {
+            if trimmed.startsWith("//") or trimmed == "" {
+                i = i + 1
+                continue
+            }
+            if not line.startsWith(" ") and not line.startsWith("\t") and
+                (trimmed.startsWith("fun ") or trimmed.startsWith("pub fun ")) and
+                trimmed.endsWith("{") and not trimmed.contains("}") {
+                out.append(line)
+                out.append("\n}\n")
+                inFunBody = true
+                depth = 1
+                i = i + 1
+                continue
+            }
+            out.append(line)
+            out.append("\n")
+        } else {
+            var ci = 0
+            while ci < line.length() {
+                let ch = line.substring(ci, ci + 1)
+                if ch == "{" { depth = depth + 1 }
+                else if ch == "}" { depth = depth - 1 }
+                ci = ci + 1
+            }
+            if depth <= 0 {
+                inFunBody = false
+                depth = 0
+            }
+        }
+        i = i + 1
+    }
+    return out.toString()
+}
+
 fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
     if not exists(path) {
         let frontend = mainCompilerFrontendResult()
@@ -2814,9 +2866,52 @@ fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
         return frontend
     }
     let source = readText(path)
-    let frontend = runFrontendDeclarationsCompat(source, path,
+    var parseInput = source
+    var ifaceCacheFile = ""
+    var usedIfaceCache = false
+    if isStdlibModulePath(path) and getOrDefault("SEEN_NO_IFACE_CACHE", "") != "1" {
+        let ifaceKey: String = hashString(seenCompilerVersion() + "|siface-v2|" + lang + "|" + path + "|" + source)
+        let ifaceDir = compilerArtifactPath("stdlib-iface")
+        if ifaceDir != "" {
+            ifaceCacheFile = ifaceDir + "/" + ifaceKey + ".siface"
+            if exists(ifaceCacheFile) {
+                let cached = readText(ifaceCacheFile)
+                if cached.startsWith("// seen-siface-v1\n") {
+                    parseInput = cached
+                    usedIfaceCache = true
+                    g_stdlibIfaceHits = g_stdlibIfaceHits + 1
+                }
+            }
+        }
+    }
+    let frontend = runFrontendDeclarationsCompat(parseInput, path,
         moduleSourceLanguage(path, lang))
+    if not frontend.success and usedIfaceCache {
+        // Stale or incompatible precompiled interface: fall back to source cleanly.
+        g_stdlibIfaceHits = g_stdlibIfaceHits - 1
+        g_stdlibIfaceMisses = g_stdlibIfaceMisses + 1
+        let fallback = runFrontendDeclarationsCompat(source, path,
+            moduleSourceLanguage(path, lang))
+        if fallback.success {
+            normalizeProgramModuleAliases(fallback.program)
+            addDerivedMethods(fallback, path, lang, true)
+            adoptImportedTraitDefaults(fallback, path, lang)
+        }
+        return fallback
+    }
     if frontend.success {
+        if ifaceCacheFile != "" and not usedIfaceCache {
+            g_stdlibIfaceMisses = g_stdlibIfaceMisses + 1
+            let ifaceDir = compilerArtifactPath("stdlib-iface")
+            if ifaceDir != "" {
+                let _ = runCommand("mkdir -p " + mainCompilerShellQuote(ifaceDir))
+                let stripped = stripFunctionBodiesForIface(source)
+                let tmpIface = ifaceCacheFile + ".tmp"
+                if writeText(tmpIface, stripped) {
+                    let _ = runCommand("mv -f " + mainCompilerShellQuote(tmpIface) + " " + mainCompilerShellQuote(ifaceCacheFile))
+                }
+            }
+        }
         normalizeProgramModuleAliases(frontend.program)
         addDerivedMethods(frontend, path, lang, true)
         adoptImportedTraitDefaults(frontend, path, lang)
@@ -2952,7 +3047,7 @@ fun removePathIfExists(path: String) r: Void {
 }
 
 fun packageClientExpectedVersion() r: String {
-    return "0.27.0"
+    return "0.28.0"
 }
 
 fun packageCompatibilityExpectedInputs() r: CompatibilityReleaseInputs {
@@ -18220,7 +18315,7 @@ fun compileCoreRuntimeObjectsPhase(
         }
         if hasTeeRuntime {
             let teeSig = runtimeObjectBuildSignature("seen_tee_common",
-                teeRuntimeSrc, clangMarch, picCompileFlag,
+                teeRuntimeSrc, nativeCoreRuntimeSignatureMarch(clangMarch), picCompileFlag,
                 sanitizerClangFlags, pgoRuntimeSignatureFlags, effectiveTarget,
                 teeRuntimeCompileFlags, runtimeSourcesSignature)
             let teeRuntimeObjForSig = runtimeObjectCachePath(
@@ -18232,7 +18327,7 @@ fun compileCoreRuntimeObjectsPhase(
             teeRuntimeObj = teeRuntimeObjForSig
             if not runtimeObjectIsFresh(teeRuntimeObj, teeSig) {
                 let teeCompileCommand = nativeRuntimeCompilePrefix +
-                    " -O3 -flto=thin " + clangMarch +
+                    " -O3" + nativeCoreRuntimeLtoFlag() + clangMarch +
                     " -ffunction-sections -fdata-sections -pthread" +
                     sanitizerClangFlags + pgoClangFlags + picCompileFlag +
                     " -c" + nativeRuntimeIncludeFlags + " " +
@@ -18322,7 +18417,7 @@ fun compileCoreRuntimeObjectsPhase(
     // aggregate pids ceiling even with serial compiler workers.
     if normalizedCrossTarget == "" and hasTeeSgxRuntime {
         let teeSgxSig = runtimeObjectBuildSignature("seen_tee_sgx",
-            teeSgxRuntimeSrc, clangMarch, picCompileFlag,
+            teeSgxRuntimeSrc, nativeCoreRuntimeSignatureMarch(clangMarch), picCompileFlag,
             sanitizerClangFlags, pgoRuntimeSignatureFlags, effectiveTarget,
             teeRuntimeCompileFlags, runtimeSourcesSignature)
         teeSgxRuntimeObj = runtimeObjectCachePath("seen_tee_sgx", teeSgxSig)
@@ -18332,7 +18427,7 @@ fun compileCoreRuntimeObjectsPhase(
         }
         if not runtimeObjectIsFresh(teeSgxRuntimeObj, teeSgxSig) {
             let teeSgxCompileCommand = nativeRuntimeCompilePrefix +
-                " -O3 -flto=thin " +
+                " -O3" + nativeCoreRuntimeLtoFlag() +
                 clangMarch + " -ffunction-sections -fdata-sections -pthread" +
                 sanitizerClangFlags + pgoClangFlags + picCompileFlag +
                 teeRuntimeCompileFlags + " -c" + nativeRuntimeIncludeFlags + " " +
@@ -18347,7 +18442,7 @@ fun compileCoreRuntimeObjectsPhase(
     }
     if normalizedCrossTarget == "" and hasTeeSevRuntime {
         let teeSevSig = runtimeObjectBuildSignature("seen_tee_sev",
-            teeSevRuntimeSrc, clangMarch, picCompileFlag,
+            teeSevRuntimeSrc, nativeCoreRuntimeSignatureMarch(clangMarch), picCompileFlag,
             sanitizerClangFlags, pgoRuntimeSignatureFlags, effectiveTarget,
             teeRuntimeCompileFlags, runtimeSourcesSignature)
         teeSevRuntimeObj = runtimeObjectCachePath("seen_tee_sev", teeSevSig)
@@ -18357,7 +18452,7 @@ fun compileCoreRuntimeObjectsPhase(
         }
         if not runtimeObjectIsFresh(teeSevRuntimeObj, teeSevSig) {
             let teeSevCompileCommand = nativeRuntimeCompilePrefix +
-                " -O3 -flto=thin " +
+                " -O3" + nativeCoreRuntimeLtoFlag() +
                 clangMarch + " -ffunction-sections -fdata-sections -pthread" +
                 sanitizerClangFlags + pgoClangFlags + picCompileFlag +
                 teeRuntimeCompileFlags + " -c" + nativeRuntimeIncludeFlags + " " +
@@ -18732,7 +18827,15 @@ fun compileLinkPhase(
         // Linux link command
         let linuxLinker = resolveFastLinuxLinker(g_fastMode, isDeterministicArtifactMode)
         if g_fastMode == 1 {
-            linkCmd = "clang -O1 -fuse-ld=" + linuxLinker + " " + clangMarch + " -Wl,--gc-sections -Wno-unused-command-line-argument "
+            var fastLinkerThreads = ""
+            if linuxLinker == "wild" or linuxLinker == "mold" {
+                if g_noFork == 1 or (g_largeProjectWorkerLimit == 1 and g_largeProjectOptWorkerLimit == 1) {
+                    fastLinkerThreads = " -Wl,--threads=1"
+                } else {
+                    fastLinkerThreads = " -Wl,--threads=4"
+                }
+            }
+            linkCmd = "clang -O1 -fuse-ld=" + linuxLinker + fastLinkerThreads + " " + clangMarch + " -Wl,--gc-sections -Wno-unused-command-line-argument "
         } else {
             if g_O2Mode == 1 {
                 linkCmd = "clang -O2 -flto=thin -fuse-ld=lld " +
@@ -18789,10 +18892,14 @@ fun compileLinkPhase(
              effectiveTarget == "macos-x86_64"))) {
 
         // A serial build is a process-topology contract, not just a module
-        // scheduler hint. Bound LLD and its ThinLTO backend as well so an
+        // scheduler hint. Bound LLD/wild/mold threads as well so an
         // explicitly jobs=1 build cannot exceed its pids-limited scope while
         // creating linker workers.
-        linkCmd = linkCmd + " -Wl,--threads=1,--thinlto-jobs=1 "
+        if g_fastMode == 1 and normalizedCrossTarget == "" and hostOS != "Darwin" {
+            linkCmd = linkCmd + " -Wl,--threads=1 "
+        } else {
+            linkCmd = linkCmd + " -Wl,--threads=1,--thinlto-jobs=1 "
+        }
     }
     if isDeterministicArtifactMode {
         if effectiveTarget == "linux-x86_64" or
@@ -18881,7 +18988,7 @@ fun compileLinkPhase(
         // Sanitized links use a plain -O3 runtime; only the default native
         // path changes LTO flavor with the release program unit.
         var regionMarchSig = clangMarch
-        var regionLtoFlag = " -flto=thin "
+        var regionLtoFlag = " "
         if sanitizePolicy == "" {
             regionMarchSig = nativeCoreRuntimeSignatureMarch(clangMarch)
             regionLtoFlag = nativeCoreRuntimeLtoFlag()
@@ -18924,7 +19031,7 @@ fun compileLinkPhase(
         if normalizedCrossTarget == "" {
             let hostVulkanCflags = getHostVulkanCflags()
             let gpuSig = runtimeObjectBuildSignature("seen_gpu", gpuSrc,
-                clangMarch, picCompileFlag, sanitizerClangFlags,
+                nativeCoreRuntimeSignatureMarch(clangMarch), picCompileFlag, sanitizerClangFlags,
                 pgoRuntimeSignatureFlags, effectiveTarget, hostVulkanCflags,
                 runtimeSourcesSignature)
             let hostGpuObj = runtimeObjectCachePath("seen_gpu", gpuSig)
@@ -18934,7 +19041,7 @@ fun compileLinkPhase(
             }
             if not runtimeObjectIsFresh(hostGpuObj, gpuSig) {
                 var hostGpuCommand = nativeRuntimeCompilePrefix +
-                    " -O3 -flto=thin " + clangMarch +
+                    " -O3" + nativeCoreRuntimeLtoFlag() + clangMarch +
                     " -ffunction-sections -fdata-sections" +
                     picCompileFlag + sanitizerClangFlags + pgoClangFlags +
                     " -c" + nativeRuntimeIncludeFlags + " " +
@@ -19047,7 +19154,7 @@ fun compileLinkPhase(
             }
         } else {
             let hotReloadSig = runtimeObjectBuildSignature("seen_hotreload",
-                hotReloadSrc, clangMarch, picCompileFlag,
+                hotReloadSrc, nativeCoreRuntimeSignatureMarch(clangMarch), picCompileFlag,
                 sanitizerClangFlags, pgoRuntimeSignatureFlags,
                 effectiveTarget, "", runtimeSourcesSignature)
             let hotReloadObj = runtimeObjectCachePath("seen_hotreload",
@@ -19058,7 +19165,7 @@ fun compileLinkPhase(
             }
             if not runtimeObjectIsFresh(hotReloadObj, hotReloadSig) {
                 let hotReloadCmd = nativeRuntimeCompilePrefix +
-                    " -O3 -flto=thin " + clangMarch +
+                    " -O3" + nativeCoreRuntimeLtoFlag() + clangMarch +
                     " -ffunction-sections -fdata-sections" +
                     picCompileFlag + sanitizerClangFlags + pgoClangFlags +
                     " -c" + nativeRuntimeIncludeFlags + " " +
@@ -19380,8 +19487,14 @@ fun compilePass1FrontendPhase(
         passIdx = passIdx + 1
     }
     println("  [Pass 1] Complete - declarations registered")
+    if g_showTimings != 0 {
+        let pass1ElapsedMs = getTraceTimeSeconds() - pass1Start
+        println("  [timings] Pass 1 (decl scan, modules=" + modulePaths.length().toString() + ", iface_hits=" + g_stdlibIfaceHits.toString() + ", iface_misses=" + g_stdlibIfaceMisses.toString() + "): " + pass1ElapsedMs.toString() + " ms")
+    }
     buildTraceFinish("declaration scan", pass1Start, "ok",
-        "modules=" + modulePaths.length().toString() + " " +
+        "modules=" + modulePaths.length().toString() +
+        " iface_hits=" + g_stdlibIfaceHits.toString() +
+        " iface_misses=" + g_stdlibIfaceMisses.toString() + " " +
         symbolInternerTraceDetail())
 
     ///
@@ -20203,11 +20316,13 @@ fun releaseFullRuntimeLtoEligible(normalizedCrossTarget: String,
 // seen_region.c). The flavor is part of their cache signature as well.
 fun nativeCoreRuntimeLtoFlag() r: String {
     if g_releaseRuntimeFullLto == 1 { return " -flto=full " }
+    if g_fastMode == 1 { return " " }
     return " -flto=thin "
 }
 
 fun nativeCoreRuntimeSignatureMarch(clangMarch: String) r: String {
     if g_releaseRuntimeFullLto == 1 { return clangMarch + "|lto=full" }
+    if g_fastMode == 1 { return clangMarch + "|lto=none" }
     return clangMarch
 }
 
@@ -22163,7 +22278,7 @@ fun runScriptCommand(inputFile: String, useAot: Bool, verbose: Bool,
 }
 
 fun seenCompilerVersion() r: String {
-    return "0.27.0"
+    return "0.28.0"
 }
 
 fun printVersion() r: Void {
@@ -22212,7 +22327,9 @@ fun printUsage() r: Void {
     println("  --simd-report            Show LLVM vectorization report (brief)")
     println("  --simd-report=full       Show detailed per-loop vectorization report")
     println("  --report-elision         Print per-module bounds-check elision report")
-    println("  --backend=<name>         Backend selection (llvm only in this binary)")
+    println("  --backend=<name>         Backend selection (auto, tpde, inprocess, llvm)")
+    println("  --linker=<name>          Linux fast-mode linker (lld, mold, wild)")
+    println("  --timings                Print per-phase compilation timings (ms)")
     println("  --backend <name>         Same as above")
     println("  --deterministic          Enable semantic checks and scalar SIMD for compile/run")
     println("  -g, --debug              Emit debug information for modules, runtime, and ABI shims")
@@ -23238,15 +23355,20 @@ fun guideTopicLines(topic: String) r: Array<String> {
         lines.push("seen fmt --check exits 2 when a file needs formatting. seen lint exits 2")
         lines.push("on findings (including W006 unreachable when arms). seen bench uses the")
         lines.push("monotonic clock and exits 2 on run failure. seen fuzz instruments edge")
-        lines.push("coverage, grows --corpus-dir, saves crash repros, and exits 2 on crashes.")
+        lines.push("coverage (with optional --sanitize=address|undefined), grows --corpus-dir,")
+        lines.push("saves crash repros, and exits 2 on crashes. Formats live in packages")
+        lines.push("(seen/serde-json, seen/serde-bin, seen/fuzz); concurrency lives in seen_std")
+        lines.push("(core.task_handle, async.concurrency); traits live in core.serde.")
         return lines
     }
     if topic == "errors" {
         lines.push("## errors")
         lines.push("Common codes: E008 / E_WHEN_NOT_EXHAUSTIVE (missing match arms), W006")
-        lines.push("(unreachable when arm), E016 (unknown capability token), E_LINEAR_LEAK /")
-        lines.push("E_LINEAR_DOUBLE_CONSUME / E_LINEAR_ESCAPE (@linear contract), E_BORROW_*")
-        lines.push("and E_OWNERSHIP_* (move/borrow rules). Look up codes in docs/errors.md.")
+        lines.push("(unreachable when arm), E016 (unknown capability token), E_EFFECT_MISSING")
+        lines.push("(add needs { Gpu|Fs|Net|Clock } or pass a handler), E_TASK_ESCAPE /")
+        lines.push("E_TASK_UNJOINED (call .join()/.cancel() before scope exit), E_COMPTIME_EFFECT")
+        lines.push("(add needs { Fs }), E_LINEAR_LEAK / E_LINEAR_DOUBLE_CONSUME / E_LINEAR_ESCAPE")
+        lines.push("(@linear contract), E_BORROW_* and E_OWNERSHIP_*. See docs/errors.md.")
         return lines
     }
     if topic == "multilingual" {
@@ -23894,6 +24016,7 @@ fun parseFuzzCli(argv: Array<String>) r: CliArguments {
     addCliOptionAlias(values, valueNames, "--max-bytes", "--max-bytes")
     addCliOptionAlias(values, valueNames, "--corpus-dir", "--corpus-dir")
     addCliOptionAlias(values, valueNames, "--repro-dir", "--repro-dir")
+    addCliOptionAlias(values, valueNames, "--sanitize", "--sanitize")
     addCliOptionAlias(values, valueNames, "--language", "--language")
     addCliOptionAlias(values, valueNames, "-l", "--language")
     return parseCliArguments(argv, 2, flags, flagNames, values, valueNames,
@@ -24096,10 +24219,15 @@ fun fuzzCommand(parsed: CliArguments) r: Int {
         return 1
     }
 
+    let fuzzSanitize = parsed.valueOr("--sanitize", "")
+    if fuzzSanitize != "" and not isSupportedSanitizePolicy(fuzzSanitize) {
+        println("Error: [fuzz.001.invalid] invalid value '" + fuzzSanitize + "' for --sanitize; expected address, undefined, thread, or memory")
+        return 1
+    }
     let binary = candidateDir + "/fuzz-target-" + getPid().toString() + ".bin"
     g_fuzzInstrumentCli = 1
     let compileStatus = compileCommandWithAllOptions(path, binary, "default",
-        false, true, language, "", "auto", false, "", "", "", "", "")
+        false, true, language, "", "auto", false, fuzzSanitize, "", "", "", "")
     g_fuzzInstrumentCli = 0
     if compileStatus != 0 {
         println("Error: [fuzz.006.compile] failed to build coverage-instrumented fuzz target")

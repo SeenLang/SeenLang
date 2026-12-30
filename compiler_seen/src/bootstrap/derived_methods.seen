@@ -50,11 +50,24 @@ fun derivedMethodsSource(c: DerivedClass, traits: Array<String>) r: String {
         if not c.ownMethods.contains("toJson") { derivedToJson(c, out) }
         if not c.ownMethods.contains("fromJson") { derivedFromJson(c, out) }
     }
-    if derivesTrait(traits, "Serialize") and not c.ownMethods.contains("toBytes") {
-        derivedToBytes(c, out, "toBytes", "Serialize", "", "")
+    if derivesTrait(traits, "Serialize") {
+        if not c.ownMethods.contains("schemaVersion") {
+            out.append("fun schemaVersion() r: Int ^ return 1 ~\n")
+        }
+        if not c.ownMethods.contains("toBytes") {
+            derivedToBytes(c, out, "toBytes", "Serialize", "", "")
+        }
+        if not c.ownMethods.contains("toVersionedBytes") {
+            out.append("fun toVersionedBytes() r: Array<UInt8> ^ let out = Array<UInt8>(); derivedPutByte(out, 83); derivedPutByte(out, 86); derivedPutInt(out, this.schemaVersion()); let body = this.toBytes(); derivedPutInt(out, body.length()); derivedPutBytes(out, body); return out ~\n")
+        }
     }
-    if derivesTrait(traits, "Deserialize") and not c.ownMethods.contains("fromBytes") {
-        derivedFromBytes(c, out, "fromBytes", "Deserialize", "let at = [0]; ")
+    if derivesTrait(traits, "Deserialize") {
+        if not c.ownMethods.contains("fromBytes") {
+            derivedFromBytes(c, out, "fromBytes", "Deserialize", "let at = [0]; ")
+        }
+        if not c.ownMethods.contains("fromVersionedBytes") {
+            out.append("static fun fromVersionedBytes(data: Array<UInt8>, expectedVersion: Int) r: " + c.name + "? ^ if data.length() < 18 ^ return null ~; let at = [0]; let m0 = derivedTakeByte(data, at); let m1 = derivedTakeByte(data, at); if m0 != 83 or m1 != 86 ^ return null ~; let ver = derivedTakeInt(data, at); let blen = derivedTakeInt(data, at); if blen < 0 or blen > data.length() - 18 ^ return null ~; let payload = derivedTakeBytes(data, at, blen); if ver != expectedVersion ^ return null ~; return " + c.name + ".fromBytes(payload) ~\n")
+        }
     }
     var t = 0
     while t < traits.length() {

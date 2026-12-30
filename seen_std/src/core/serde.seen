@@ -1,0 +1,38 @@
+/// Canonical serialization trait contracts for Seen.
+///
+/// Format implementations (JSON, compact binary, etc.) live in external
+/// packages (seen/serde-json, seen/serde-bin), never in seen_std.
+
+pub class SerdeError {
+    pub var code: String
+    pub var message: String
+    pub var expectedVersion: Int
+    pub var actualVersion: Int
+
+    pub static fun new(code: String, message: String) r: SerdeError {
+        return SerdeError{
+            code: code,
+            message: message,
+            expectedVersion: 0,
+            actualVersion: 0
+        }
+    }
+
+    pub static fun versionMismatch(expected: Int, actual: Int) r: SerdeError {
+        return SerdeError{
+            code: "E_SERDE_VERSION",
+            message: "schema version mismatch: expected v" + expected.toString() + ", got v" + actual.toString(),
+            expectedVersion: expected,
+            actualVersion: actual
+        }
+    }
+}
+
+pub interface Serialize {
+    fun schemaVersion() r: Int
+    fun toBytes() r: Array<UInt8>
+}
+
+pub interface Deserialize {
+    fun schemaVersion() r: Int
+}

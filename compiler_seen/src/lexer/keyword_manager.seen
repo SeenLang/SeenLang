@@ -165,6 +165,7 @@ class KeywordManager {
         this.tokenNameMap.put("KeywordWhen", SeenTokenType.KeywordWhen)
         this.tokenNameMap.put("KeywordInline", SeenTokenType.KeywordInline)
         this.tokenNameMap.put("KeywordEffect", SeenTokenType.KeywordEffect)
+        this.tokenNameMap.put("KeywordNeeds", SeenTokenType.KeywordNeeds)
 
         // Aliases from misc keywords that map to word operators
         this.tokenNameMap.put("KeywordAnd", SeenTokenType.LogicalAnd)
@@ -241,6 +242,7 @@ class KeywordManager {
         if name == "KeywordWhen" { return SeenTokenType.KeywordWhen }
         if name == "KeywordInline" { return SeenTokenType.KeywordInline }
         if name == "KeywordEffect" { return SeenTokenType.KeywordEffect }
+        if name == "KeywordNeeds" { return SeenTokenType.KeywordNeeds }
         return SeenTokenType.Identifier
     }
 
@@ -323,6 +325,7 @@ class KeywordManager {
         addBuiltinKeyword("comptime", "KeywordComptime")
         addBuiltinKeyword("inline", "KeywordInline")
         addBuiltinKeyword("effect", "KeywordEffect")
+        addBuiltinKeyword("needs", "KeywordNeeds")
 
         addBuiltinKeyword("is", "KeywordIs")
         addBuiltinKeyword("as", "KeywordAs")

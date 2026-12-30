@@ -33,7 +33,7 @@ prints one topic. The first line carries the compiler version, so a version
 bump must update both copies.
 
 <!-- seen-guide:begin -->
-Seen guide 0.27.0
+Seen guide 0.28.0
 
 ## overview
 Seen is a self-hosted systems language with an LLVM backend, always-on
@@ -98,13 +98,18 @@ for ignored, slow, and privileged tests. Exit codes: 0 pass, 1 fail,
 seen fmt --check exits 2 when a file needs formatting. seen lint exits 2
 on findings (including W006 unreachable when arms). seen bench uses the
 monotonic clock and exits 2 on run failure. seen fuzz instruments edge
-coverage, grows --corpus-dir, saves crash repros, and exits 2 on crashes.
+coverage (with optional --sanitize=address|undefined), grows --corpus-dir,
+saves crash repros, and exits 2 on crashes. Formats live in packages
+(seen/serde-json, seen/serde-bin, seen/fuzz); concurrency lives in seen_std
+(core.task_handle, async.concurrency); traits live in core.serde.
 
 ## errors
 Common codes: E008 / E_WHEN_NOT_EXHAUSTIVE (missing match arms), W006
-(unreachable when arm), E016 (unknown capability token), E_LINEAR_LEAK /
-E_LINEAR_DOUBLE_CONSUME / E_LINEAR_ESCAPE (@linear contract), E_BORROW_*
-and E_OWNERSHIP_* (move/borrow rules). Look up codes in docs/errors.md.
+(unreachable when arm), E016 (unknown capability token), E_EFFECT_MISSING
+(add needs { Gpu|Fs|Net|Clock } or pass a handler), E_TASK_ESCAPE /
+E_TASK_UNJOINED (call .join()/.cancel() before scope exit), E_COMPTIME_EFFECT
+(add needs { Fs }), E_LINEAR_LEAK / E_LINEAR_DOUBLE_CONSUME / E_LINEAR_ESCAPE
+(@linear contract), E_BORROW_* and E_OWNERSHIP_*. See docs/errors.md.
 
 ## multilingual
 Seen supports keyword packs (`--language <lang>` or `language` in Seen.toml)

@@ -1,0 +1,70 @@
+/// Minimal core task handle and cancellation token for structured concurrency.
+///
+/// Works on all targets including WASM. Concurrency utilities (channels,
+/// scoped thread pools, work-stealing queues) live in `async.concurrency`.
+
+var g_seenCancelFlags: Array<Int> = Array<Int>()
+
+pub class CancelToken {
+    pub var id: Int
+    pub var parentId: Int
+
+    pub static fun root() r: CancelToken {
+        let idx = g_seenCancelFlags.length()
+        g_seenCancelFlags.push(0)
+        return CancelToken{ id: idx, parentId: -1 }
+    }
+
+    pub fun child() r: CancelToken {
+        let idx = g_seenCancelFlags.length()
+        g_seenCancelFlags.push(0)
+        return CancelToken{ id: idx, parentId: this.id }
+    }
+
+    pub fun cancel() r: Void {
+        if this.id >= 0 and this.id < g_seenCancelFlags.length() {
+            g_seenCancelFlags[this.id] = 1
+        }
+    }
+
+    pub fun isCancelled() r: Bool {
+        if this.id >= 0 and this.id < g_seenCancelFlags.length() {
+            if g_seenCancelFlags[this.id] != 0 { return true }
+        }
+        if this.parentId >= 0 and this.parentId < g_seenCancelFlags.length() {
+            if g_seenCancelFlags[this.parentId] != 0 { return true }
+        }
+        return false
+    }
+}
+
+pub class TaskHandle {
+    pub var id: Int
+    var token: CancelToken
+    var done: Bool
+    var resultValue: Int
+
+    pub static fun spawn(id: Int, token: CancelToken, value: Int) r: TaskHandle {
+        return TaskHandle{
+            id: id,
+            token: token,
+            done: false,
+            resultValue: value
+        }
+    }
+
+    pub fun join() r: Int {
+        this.done = true
+        if this.token.isCancelled() { return -1 }
+        return this.resultValue
+    }
+
+    pub fun cancel() r: Void {
+        this.token.cancel()
+        this.done = true
+    }
+
+    pub fun isDone() r: Bool {
+        return this.done
+    }
+}
