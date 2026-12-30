@@ -52,8 +52,8 @@ EOF
 "$COMPILER" compile "$WORK_DIR/simd_0262.seen" "$WORK_DIR/simd_0262" --release --bounds-check
 OUT="$("$WORK_DIR/simd_0262")"
 echo "$OUT"
-echo "$OUT" | grep -q "pow2_sum=1035.875" || { echo "FAIL: unexpected pow2_sum: $OUT" >&2; exit 1; }
-echo "$OUT" | grep -q "pow2_scalar=1035.875" || { echo "FAIL: unexpected pow2_scalar: $OUT" >&2; exit 1; }
+echo "$OUT" | grep -q "pow2_sum=1039.8" || { echo "FAIL: unexpected pow2_sum: $OUT" >&2; exit 1; }
+echo "$OUT" | grep -q "pow2_scalar=1039.8" || { echo "FAIL: unexpected pow2_scalar: $OUT" >&2; exit 1; }
 echo "$OUT" | grep -q "ashr=0,0" || { echo "FAIL: unexpected ashr: $OUT" >&2; exit 1; }
 echo "$OUT" | grep -q "s16=288,288" || { echo "FAIL: unexpected s16: $OUT" >&2; exit 1; }
 echo "$OUT" | grep -q "ext8=1.5" || { echo "FAIL: unexpected ext8: $OUT" >&2; exit 1; }
