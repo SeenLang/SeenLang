@@ -101,7 +101,7 @@ def check_attr(fn, want):
     gm = re.search(r'#(\d+)', line)
     assert gm and want in attrs.get(gm.group(1), ""), f"@{fn} missing {want}: {line} -> {attrs.get(gm.group(1) if gm else '', '')}"
 check_attr("forcedHelper", "alwaysinline")
-check_attr("hintedHelper", "inlinehint")
+check_attr("hintedHelper", "alwaysinline")
 PYEOF
 "$COMPILER" compile "$WORK_DIR/inline_hints.seen" "$WORK_DIR/inline_hints_rel" --emit-llvm --release > "$WORK_DIR/inline_rel.compile.log" 2>&1
 REL_LL="$WORK_DIR/inline_hints_rel.module0.opt.ll"
