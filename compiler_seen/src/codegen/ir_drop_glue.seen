@@ -2947,6 +2947,57 @@ fun dropAppendChainStep(output: StringBuilder, typeName: String,
     output.append("  br label %done\ndone:\n  call void @seen_drop_frames_finish(ptr %work)\n  ret void\ninvalid:\n  call void @llvm.trap()\n  unreachable\n}\n\n")
 }
 
+fun dropAppendFastChainDrop(output: StringBuilder, typeName: String,
+    classIdx: Int, fieldTypes: Array<String>, pending: Array<String>,
+    stateBytes: Int) r: Void {
+
+    let concreteName = dropHierarchyConcreteName(typeName)
+    let fastName = concreteName + ".__fast_drop"
+    let stepName = concreteName + ".__chain_step"
+    let emptyFlags = Array<String>()
+    let layout = dropStructLayoutsTable()[classIdx]
+
+    output.append("define linkonce_odr void @\"" + fastName +
+        "\"(i64 %h, i64 %depth) nounwind {\nentry:\n")
+    output.append("  %isnull = icmp eq i64 %h, 0\n")
+    output.append("  br i1 %isnull, label %done, label %check.depth\ncheck.depth:\n")
+    output.append("  %too.deep = icmp eq i64 %depth, 0\n")
+    output.append("  br i1 %too.deep, label %spill, label %live\nspill:\n")
+    output.append("  call void @seen_drop_frames_run(i64 %h, ptr @\"" + stepName +
+        "\", i64 " + stateBytes.toString() + ")\n  ret void\nlive:\n")
+    output.append("  %p = inttoptr i64 %h to ptr\n")
+    output.append(dropRegionalBodyGate(typeName, "%p"))
+    output.append("  %next.depth = sub nsw i64 %depth, 1\n")
+
+    var fi = 0
+    while fi < fieldTypes.length() {
+        let ft = dropCanonicalType(fieldTypes[fi])
+        if (ft == typeName or ft == typeName + "?") and dropTypeKind(ft) != 4 {
+            let tag = fi.toString()
+            let offset = computeStructFieldOffsetFromLayoutImpl(layout, fi,
+                dropStructNamesTable(), dropStructLayoutsTable(), dropStructSizesTable())
+            output.append("  %fc.slot." + tag + " = getelementptr i8, ptr %p, i64 " + offset.toString() + "\n")
+            output.append("  %fc.val." + tag + " = load i64, ptr %fc.slot." + tag + "\n")
+            output.append("  store i64 0, ptr %fc.slot." + tag + "\n")
+            output.append("  %fc.null." + tag + " = icmp eq i64 %fc.val." + tag + ", 0\n")
+            output.append("  br i1 %fc.null." + tag + ", label %fc.next." + tag + ", label %fc.live." + tag + "\nfc.live." + tag + ":\n")
+            output.append("  %fc.ptr." + tag + " = inttoptr i64 %fc.val." + tag + " to ptr\n")
+            output.append("  %fc.defer." + tag + " = call i1 @seen_region_defer_drop(ptr %fc.ptr." + tag +
+                ", ptr @\"" + typeName + ".__region_drop\")\n")
+            output.append("  br i1 %fc.defer." + tag + ", label %fc.next." + tag + ", label %fc.rec." + tag + "\nfc.rec." + tag + ":\n")
+            output.append("  call void @\"" + fastName + "\"(i64 %fc.val." + tag + ", i64 %next.depth)\n")
+            output.append("  br label %fc.next." + tag + "\nfc.next." + tag + ":\n")
+        } else {
+            dropAppendObjectFieldsRange(output, typeName, classIdx, fieldTypes,
+                pending, false, emptyFlags, fi, fi + 1)
+        }
+        fi = fi + 1
+    }
+
+    dropAppendObjectStorage(output, typeName, classIdx)
+    output.append("  br label %done\ndone:\n  ret void\n}\n\n")
+}
+
 fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     classIdx: Int, fieldTypes: Array<String>, userDropSymbol: String,
     pending: Array<String>, definitionName: String, allowChain: Bool, firstField: Int) r: Void {
@@ -2956,10 +3007,19 @@ fun dropAppendObjectGlue(output: StringBuilder, typeName: String,
     if chainField >= 0 {
         let flagPaths = dropClassDestructorFlagPaths(typeName)
         let stateBytes = 8 + flagPaths.length()
+        let chainType = dropCanonicalType(fieldTypes[chainField])
+        let useFastHybrid = userDropSymbol == "" and not dropHierarchyType(typeName) and
+            dropTypeKind(chainType) != 4
         output.append("define linkonce_odr " + dropRegionalDefinitionMarker(typeName) +
             " nounwind {\nentry:\n")
-        output.append("  call void @seen_drop_frames_run(i64 %h, ptr @\"" +
-            dropHierarchyConcreteName(typeName) + ".__chain_step\", i64 " + stateBytes.toString() + ")\n  ret void\n}\n\n")
+        if useFastHybrid {
+            output.append("  call void @\"" + dropHierarchyConcreteName(typeName) +
+                ".__fast_drop\"(i64 %h, i64 128)\n  ret void\n}\n\n")
+            dropAppendFastChainDrop(output, typeName, classIdx, fieldTypes, pending, stateBytes)
+        } else {
+            output.append("  call void @seen_drop_frames_run(i64 %h, ptr @\"" +
+                dropHierarchyConcreteName(typeName) + ".__chain_step\", i64 " + stateBytes.toString() + ")\n  ret void\n}\n\n")
+        }
         dropAppendChainStep(output, typeName, classIdx, fieldTypes, userDropSymbol, pending, chainField)
         return
     }

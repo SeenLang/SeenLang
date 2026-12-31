@@ -2808,7 +2808,7 @@ fun isStdlibModulePath(path: String) r: Bool {
 
 fun stripFunctionBodiesForIface(source: String) r: String {
     let out = StringBuilder.new()
-    out.append("// seen-siface-v1\n")
+    out.append("// seen-siface-v3\n")
     let lines = source.split("\n")
     var i = 0
     var depth = 0
@@ -2823,7 +2823,8 @@ fun stripFunctionBodiesForIface(source: String) r: String {
             }
             if not line.startsWith(" ") and not line.startsWith("\t") and
                 (trimmed.startsWith("fun ") or trimmed.startsWith("pub fun ")) and
-                trimmed.endsWith("{") and not trimmed.contains("}") {
+                trimmed.endsWith("{") and not trimmed.contains("}") and
+                not trimmed.contains("\"") and not trimmed.contains("//") {
                 out.append(line)
                 out.append("\n}\n")
                 inFunBody = true
@@ -2835,10 +2836,30 @@ fun stripFunctionBodiesForIface(source: String) r: String {
             out.append("\n")
         } else {
             var ci = 0
+            var inStr = false
+            var escaped = false
             while ci < line.length() {
                 let ch = line.substring(ci, ci + 1)
-                if ch == "{" { depth = depth + 1 }
-                else if ch == "}" { depth = depth - 1 }
+                if inStr {
+                    if escaped {
+                        escaped = false
+                    } else if ch == "\\" {
+                        escaped = true
+                    } else if ch == "\"" {
+                        inStr = false
+                    }
+                } else {
+                    if ch == "/" and ci + 1 < line.length() and line.substring(ci + 1, ci + 2) == "/" {
+                        break
+                    }
+                    if ch == "\"" {
+                        inStr = true
+                    } else if ch == "{" {
+                        depth = depth + 1
+                    } else if ch == "}" {
+                        depth = depth - 1
+                    }
+                }
                 ci = ci + 1
             }
             if depth <= 0 {
@@ -2847,6 +2868,9 @@ fun stripFunctionBodiesForIface(source: String) r: String {
             }
         }
         i = i + 1
+    }
+    if inFunBody {
+        return ""
     }
     return out.toString()
 }
@@ -2870,13 +2894,13 @@ fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
     var ifaceCacheFile = ""
     var usedIfaceCache = false
     if isStdlibModulePath(path) and getOrDefault("SEEN_NO_IFACE_CACHE", "") != "1" {
-        let ifaceKey: String = hashString(seenCompilerVersion() + "|siface-v2|" + lang + "|" + path + "|" + source)
+        let ifaceKey: String = hashString(seenCompilerVersion() + "|siface-v3|" + lang + "|" + path + "|" + source)
         let ifaceDir = compilerArtifactPath("stdlib-iface")
         if ifaceDir != "" {
             ifaceCacheFile = ifaceDir + "/" + ifaceKey + ".siface"
             if exists(ifaceCacheFile) {
                 let cached = readText(ifaceCacheFile)
-                if cached.startsWith("// seen-siface-v1\n") {
+                if cached.startsWith("// seen-siface-v3\n") {
                     parseInput = cached
                     usedIfaceCache = true
                     g_stdlibIfaceHits = g_stdlibIfaceHits + 1
@@ -2906,9 +2930,15 @@ fun parseModuleDeclarations(path: String, lang: String) r: FrontendResult {
             if ifaceDir != "" {
                 let _ = runCommand("mkdir -p " + mainCompilerShellQuote(ifaceDir))
                 let stripped = stripFunctionBodiesForIface(source)
-                let tmpIface = ifaceCacheFile + ".tmp"
-                if writeText(tmpIface, stripped) {
-                    let _ = runCommand("mv -f " + mainCompilerShellQuote(tmpIface) + " " + mainCompilerShellQuote(ifaceCacheFile))
+                if stripped != "" {
+                    let verifyIface = runFrontendDeclarationsCompat(stripped, path,
+                        moduleSourceLanguage(path, lang))
+                    if verifyIface.success and verifyIface.program.items.length() == frontend.program.items.length() {
+                        let tmpIface = ifaceCacheFile + ".tmp"
+                        if writeText(tmpIface, stripped) {
+                            let _ = runCommand("mv -f " + mainCompilerShellQuote(tmpIface) + " " + mainCompilerShellQuote(ifaceCacheFile))
+                        }
+                    }
                 }
             }
         }
@@ -3047,7 +3077,7 @@ fun removePathIfExists(path: String) r: Void {
 }
 
 fun packageClientExpectedVersion() r: String {
-    return "0.28.0"
+    return "0.29.0"
 }
 
 fun packageCompatibilityExpectedInputs() r: CompatibilityReleaseInputs {
@@ -17465,6 +17495,66 @@ fun resolveLlvmTool(tool: String) r: String {
     return ""
 }
 
+fun resolveLlvmToolWithSearchLog(tool: String, primaryTool: String, searchedOut: Array<String>) r: String {
+    let seenLlvmBinResult: CommandResult = runCommand("printf '%s' \"$SEEN_LLVM_BIN\"")
+    if commandWasSuccessful(seenLlvmBinResult) {
+        let seenLlvmBin = seenLlvmBinResult.output.trim()
+        if seenLlvmBin != "" {
+            searchedOut.push("SEEN_LLVM_BIN=" + seenLlvmBin + "/" + tool)
+            let resolvedSeenTool = resolveLlvmToolFromDir(seenLlvmBin, tool)
+            if resolvedSeenTool != "" {
+                return resolvedSeenTool
+            }
+        } else {
+            searchedOut.push("SEEN_LLVM_BIN=(unset)")
+        }
+    }
+
+    let llvmBinResult: CommandResult = runCommand("printf '%s' \"$LLVM_BIN\"")
+    if commandWasSuccessful(llvmBinResult) {
+        let llvmBin = llvmBinResult.output.trim()
+        if llvmBin != "" {
+            searchedOut.push("LLVM_BIN=" + llvmBin + "/" + tool)
+            let resolvedLlvmTool = resolveLlvmToolFromDir(llvmBin, tool)
+            if resolvedLlvmTool != "" {
+                return resolvedLlvmTool
+            }
+        } else {
+            searchedOut.push("LLVM_BIN=(unset)")
+        }
+    }
+
+    if primaryTool != "" and primaryTool.startsWith("/") {
+        let primaryDir = getSourceDir(primaryTool)
+        searchedOut.push("opt-sibling=" + primaryDir + "/" + tool)
+        let sibling = resolveLlvmToolFromDir(primaryDir, tool)
+        if sibling != "" {
+            return sibling
+        }
+    }
+
+    searchedOut.push("PATH(" + tool + ")")
+    let pathResult: CommandResult = runCommand("command -v " + tool + " 2>/dev/null")
+    if commandWasSuccessful(pathResult) {
+        let resolvedPath = pathResult.output.trim()
+        if resolvedPath != "" {
+            return resolvedPath
+        }
+    }
+
+    searchedOut.push("/opt/homebrew/opt/llvm/bin/" + tool)
+    let homebrewArmTool = resolveLlvmToolFromDir("/opt/homebrew/opt/llvm/bin", tool)
+    if homebrewArmTool != "" {
+        return homebrewArmTool
+    }
+    searchedOut.push("/usr/local/opt/llvm/bin/" + tool)
+    let homebrewIntelTool = resolveLlvmToolFromDir("/usr/local/opt/llvm/bin", tool)
+    if homebrewIntelTool != "" {
+        return homebrewIntelTool
+    }
+    return ""
+}
+
 fun resolveLlvmToolSibling(primaryTool: String, tool: String) r: String {
     if primaryTool != "" and primaryTool.startsWith("/") {
         let primaryDir = getSourceDir(primaryTool)
@@ -21979,10 +22069,19 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         println("[jit] Compiling " + inputFile + "...")
     }
 
-    // Check lli is available
-    let lliCheck: CommandResult = runCommand("which lli")
-    if not commandWasSuccessful(lliCheck) {
-        println("[jit] lli not found, falling back to AOT")
+    // Resolve lli via SEEN_LLVM_BIN, LLVM_BIN, sibling of opt, PATH, and Homebrew paths
+    let preOptTool = resolveLlvmTool("opt")
+    let lliSearched = Array<String>()
+    let resolvedJitLli = resolveLlvmToolWithSearchLog("lli", preOptTool, lliSearched)
+    if resolvedJitLli == "" {
+        var searchedText = ""
+        var si = 0
+        while si < lliSearched.length() {
+            if si > 0 { searchedText = searchedText + ", " }
+            searchedText = searchedText + lliSearched[si]
+            si = si + 1
+        }
+        println("[jit] lli not found (searched: " + searchedText + "), falling back to AOT")
         return aotRunCommand(inputFile, verbose, language, useCache)
     }
 
@@ -22140,7 +22239,10 @@ fun jitRunCommand(inputFile: String, verbose: Bool, language: String,
         return 1
     }
     let jitLinkTool = resolveLlvmToolSibling(optTool, "llvm-link")
-    let jitLliTool = resolveLlvmToolSibling(optTool, "lli")
+    var jitLliTool = resolvedJitLli
+    if jitLliTool == "" {
+        jitLliTool = resolveLlvmToolSibling(optTool, "lli")
+    }
 
     // Merge all .ll files with llvm-link (binary bitcode avoids text re-parse)
     var mergedFile = jitWorkRoot + "/seen_jit_merged.bc"
@@ -22278,7 +22380,7 @@ fun runScriptCommand(inputFile: String, useAot: Bool, verbose: Bool,
 }
 
 fun seenCompilerVersion() r: String {
-    return "0.28.0"
+    return "0.29.0"
 }
 
 fun printVersion() r: Void {
@@ -23263,6 +23365,7 @@ fun guideTopicNames() r: Array<String> {
     names.push("commands")
     names.push("projects")
     names.push("memory")
+    names.push("concurrency")
     names.push("capabilities")
     names.push("determinism")
     names.push("testing")
@@ -23288,8 +23391,14 @@ fun guideTopicLines(topic: String) r: Array<String> {
         lines.push("Functions use `fun name(a: Int) r: Int { return a }`. Bindings use `let`")
         lines.push("(immutable) and `var` (mutable). Types use `class`, `enum`, `Result<T, E>`,")
         lines.push("`Option<T>`, and nullable `T?` with `?` propagation and exhaustive `when`.")
-        lines.push("Compile-time synthesis uses `@derive(Clone, Eq, Hash, Debug, Json, Cli)`.")
-        lines.push("Fixed-length arrays spell `T[N]`; general dynamic collections use `Array<T>`.")
+        lines.push("Compile-time synthesis uses `@derive(Clone, Eq, Hash, Debug, Json, Cli,")
+        lines.push("Serialize, Deserialize)`. Fixed-length arrays spell `T[N]`; general dynamic")
+        lines.push("collections use `Array<T>`.")
+        lines.push("Versioned derive serialization example (`core.serde`):")
+        lines.push("  @derive(Serialize, Deserialize) class SaveData { pub var hp: Int }")
+        lines.push("  let ver = SaveData.schemaVersion()")
+        lines.push("  let bytes = data.toVersionedBytes()")
+        lines.push("  let loaded = SaveData.fromVersionedBytes(bytes, ver) // null on version mismatch")
         return lines
     }
     if topic == "commands" {
@@ -23327,12 +23436,45 @@ fun guideTopicLines(topic: String) r: Array<String> {
         lines.push("`seen check --explain-conventions` prints inferred parameter conventions.")
         return lines
     }
+    if topic == "concurrency" {
+        lines.push("## concurrency")
+        lines.push("Structured concurrency lives in stdlib (`core.task_handle`, `async.concurrency`).")
+        lines.push("Every spawned `TaskHandle` must be joined or cancelled before scope exit")
+        lines.push("(enforced by `E_TASK_UNJOINED` and `E_TASK_ESCAPE`). On native targets tasks")
+        lines.push("run on real OS threads; on `wasm32-unknown-unknown` they degrade explicitly")
+        lines.push("to synchronous inline execution.")
+        lines.push("Cooperative cancellation: worker functions receive `(arg: Int, cancelHandle: Int)`")
+        lines.push("and poll `CancelToken.fromHandle(cancelHandle).isCancelled()` at loop boundaries;")
+        lines.push("`joinOption()` returns `None()` when cancelled and `Some(val)` on completion.")
+        lines.push("Examples:")
+        lines.push("  // TaskHandle + CancelToken (`import core.task_handle." + "{" + "TaskHandle, CancelToken}`)")
+        lines.push("  fun work(x: Int, ch: Int) r: Int { if CancelToken.fromHandle(ch).isCancelled() { return -1 }; return x * 2 }")
+        lines.push("  let tok = CancelToken.root()")
+        lines.push("  let h = TaskHandle.spawnFn(1, tok.child(), work as Int, 21)")
+        lines.push("  let res = h.joinOption() // Some(42)")
+        lines.push("  // BoundedIntChannel (`import async.concurrency." + "{" + "BoundedIntChannel}`)")
+        lines.push("  let ch = BoundedIntChannel.withCapacity(16)")
+        lines.push("  ch.send(7); let v = ch.recv(); ch.close(); ch.destroy()")
+        lines.push("  // ScopedThreadPool (`import async.concurrency." + "{" + "ScopedThreadPool}`)")
+        lines.push("  let pool = ScopedThreadPool.new(4)")
+        lines.push("  let t = pool.submit(work as Int, 10); let out = t.join(); pool.shutdown()")
+        lines.push("  // WorkStealingDeque (`import async.concurrency." + "{" + "WorkStealingDeque}`)")
+        lines.push("  let dq = WorkStealingDeque.new()")
+        lines.push("  dq.pushLocal(1); let stolen = dq.steal(); dq.destroy()")
+        return lines
+    }
     if topic == "capabilities" {
         lines.push("## capabilities")
-        lines.push("Functions declare effects with `@using(FileToken, NetToken, ProcessToken,")
-        lines.push("EnvToken, DynLoadToken, AllToken)`. Tokens are validated against the closed")
-        lines.push("vocabulary (E016) and propagate across callers at compile time with zero")
-        lines.push("runtime cost; capability widening is always explicit.")
+        lines.push("Typed effects declare algebraic capabilities via `needs { Gpu, Fs, Net, Clock }`.")
+        lines.push("Pure functions declare nothing; calling an effectful function without declaring")
+        lines.push("its effect is a compile error (`E_EFFECT_MISSING`). Effects propagate across")
+        lines.push("callers and erase completely at codegen (zero runtime cost). Handler packages:")
+        lines.push("`seen/compute`, `seen/cuda`, `seen/vulkan-compute` (`Gpu`); `seen/platform-*`")
+        lines.push("(`Fs`, `Net`, `Clock`); `seen/hot-reload` validates effect declarations on reload.")
+        lines.push("Low-level OS capability tokens `@using(FileToken, NetToken, ProcessToken,")
+        lines.push("EnvToken, DynLoadToken, AllToken)` coexist with `needs`: `@using` validates")
+        lines.push("closed-vocabulary tokens (`E016`), while `needs` tracks domain effects")
+        lines.push("(`E_EFFECT_MISSING`); both are compile-time only and never widen implicitly.")
         return lines
     }
     if topic == "determinism" {

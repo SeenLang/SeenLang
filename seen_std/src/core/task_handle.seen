@@ -1,70 +1,195 @@
-/// Minimal core task handle and cancellation token for structured concurrency.
+/// Core task handle and atomic cancellation token for structured concurrency.
 ///
-/// Works on all targets including WASM. Concurrency utilities (channels,
-/// scoped thread pools, work-stealing queues) live in `async.concurrency`.
+/// On native targets (Linux, macOS, Windows), `TaskHandle.spawnFn` spawns a real
+/// OS thread and `join()` / `joinOption()` blocks until completion.
+/// On WebAssembly (`wasm32-unknown-unknown`), there are no OS threads, so
+/// `TaskHandle.spawnFn` degrades explicitly by running the work function inline
+/// synchronously on the calling thread rather than pretending parallelism.
+///
+/// Cooperative cancellation contract:
+/// Cancelling a parent `CancelToken` atomically marks the token cancelled; any
+/// child token observes cancellation via `isCancelled()`. Running worker
+/// functions must poll `CancelToken.fromHandle(cancelHandle).isCancelled()` at
+/// loop/work boundaries and return early when cancelled. `joinOption()` returns
+/// `None()` when cancelled and `Some(result)` on normal completion (distinguishing
+/// cancellation from a legitimate `-1` result).
+///
+/// Concurrency utilities (`BoundedIntChannel`, `ScopedThreadPool`,
+/// `WorkStealingDeque`) live in `async.concurrency`.
 
-var g_seenCancelFlags: Array<Int> = Array<Int>()
+import core.option.{Option, Some, None}
+
+extern "C" fun seen_cancel_create(parentHandle: Int) r: Int
+extern "C" fun seen_cancel_trigger(handle: Int) r: Void
+extern "C" fun seen_cancel_is_cancelled(handle: Int) r: Int
+
+extern "C" fun seen_task_spawn_fn(fnPtr: Int, arg: Int, cancelHandle: Int) r: Int
+extern "C" fun seen_task_spawn_fn2(fnPtr: Int, arg1: Int, arg2: Int, cancelHandle: Int) r: Int
+extern "C" fun seen_task_wait(handle: Int) r: Void
+extern "C" fun seen_task_was_cancelled(handle: Int) r: Int
+extern "C" fun seen_task_is_done(handle: Int) r: Int
+extern "C" fun seen_task_take_result(handle: Int) r: Int
 
 pub class CancelToken {
-    pub var id: Int
-    pub var parentId: Int
+    pub var handle: Int
 
     pub static fun root() r: CancelToken {
-        let idx = g_seenCancelFlags.length()
-        g_seenCancelFlags.push(0)
-        return CancelToken{ id: idx, parentId: -1 }
+        var h: Int = 0
+        unsafe { h = seen_cancel_create(0) }
+        return CancelToken{ handle: h }
+    }
+
+    pub static fun fromHandle(handle: Int) r: CancelToken {
+        return CancelToken{ handle: handle }
+    }
+
+    pub fun rawHandle() r: Int {
+        return this.handle
     }
 
     pub fun child() r: CancelToken {
-        let idx = g_seenCancelFlags.length()
-        g_seenCancelFlags.push(0)
-        return CancelToken{ id: idx, parentId: this.id }
+        var h: Int = 0
+        unsafe { h = seen_cancel_create(this.handle) }
+        return CancelToken{ handle: h }
     }
 
     pub fun cancel() r: Void {
-        if this.id >= 0 and this.id < g_seenCancelFlags.length() {
-            g_seenCancelFlags[this.id] = 1
-        }
+        unsafe { seen_cancel_trigger(this.handle) }
     }
 
     pub fun isCancelled() r: Bool {
-        if this.id >= 0 and this.id < g_seenCancelFlags.length() {
-            if g_seenCancelFlags[this.id] != 0 { return true }
-        }
-        if this.parentId >= 0 and this.parentId < g_seenCancelFlags.length() {
-            if g_seenCancelFlags[this.parentId] != 0 { return true }
-        }
-        return false
+        var c: Int = 0
+        unsafe { c = seen_cancel_is_cancelled(this.handle) }
+        return c != 0
     }
 }
 
 pub class TaskHandle {
     pub var id: Int
     var token: CancelToken
+    var nativeHandle: Int
     var done: Bool
+    var cancelled: Bool
     var resultValue: Int
 
+    /// Backwards-compatible precomputed value handle.
     pub static fun spawn(id: Int, token: CancelToken, value: Int) r: TaskHandle {
         return TaskHandle{
             id: id,
             token: token,
+            nativeHandle: 0,
             done: false,
+            cancelled: false,
             resultValue: value
         }
     }
 
+    /// Spawn a real worker thread executing `fnPtr(arg, token.rawHandle()) -> Int`.
+    /// On `wasm32-unknown-unknown`, runs inline synchronously.
+    pub static fun spawnFn(id: Int, token: CancelToken, fnPtr: Int, arg: Int) r: TaskHandle {
+        var h: Int = 0
+        unsafe { h = seen_task_spawn_fn(fnPtr, arg, token.rawHandle()) }
+        return TaskHandle{
+            id: id,
+            token: token,
+            nativeHandle: h,
+            done: false,
+            cancelled: false,
+            resultValue: 0
+        }
+    }
+
+    /// Spawn a real worker thread executing `fnPtr(arg1, arg2, token.rawHandle()) -> Int`.
+    /// Passes a second argument (e.g. a channel or deque handle) without global state.
+    pub static fun spawnFn2(id: Int, token: CancelToken, fnPtr: Int, arg1: Int, arg2: Int) r: TaskHandle {
+        var h: Int = 0
+        unsafe { h = seen_task_spawn_fn2(fnPtr, arg1, arg2, token.rawHandle()) }
+        return TaskHandle{
+            id: id,
+            token: token,
+            nativeHandle: h,
+            done: false,
+            cancelled: false,
+            resultValue: 0
+        }
+    }
+
+    /// Wrap an already-created native task handle (used by ScopedThreadPool).
+    pub static fun fromNative(id: Int, token: CancelToken, nativeHandle: Int) r: TaskHandle {
+        return TaskHandle{
+            id: id,
+            token: token,
+            nativeHandle: nativeHandle,
+            done: false,
+            cancelled: false,
+            resultValue: 0
+        }
+    }
+
+    /// Block until completion and return the result (`-1` if cancelled).
+    /// Prefer `joinOption()` when `-1` is a valid return value.
     pub fun join() r: Int {
+        if this.done {
+            if this.cancelled { return -1 }
+            return this.resultValue
+        }
+        if this.nativeHandle != 0 {
+            var wc: Int = 0
+            var res: Int = 0
+            unsafe {
+                seen_task_wait(this.nativeHandle)
+                wc = seen_task_was_cancelled(this.nativeHandle)
+                res = seen_task_take_result(this.nativeHandle)
+            }
+            let wasCanc = wc != 0 or this.token.isCancelled()
+            this.nativeHandle = 0
+            this.done = true
+            this.cancelled = wasCanc
+            this.resultValue = res
+            if wasCanc { return -1 }
+            return res
+        }
         this.done = true
-        if this.token.isCancelled() { return -1 }
+        if this.token.isCancelled() {
+            this.cancelled = true
+            return -1
+        }
         return this.resultValue
+    }
+
+    /// Block until completion; returns `None()` if cancelled, `Some(result)` otherwise.
+    pub fun joinOption() r: Option<Int> {
+        let v = this.join()
+        if this.cancelled {
+            return None()
+        }
+        return Some(v)
     }
 
     pub fun cancel() r: Void {
         this.token.cancel()
+        if this.nativeHandle != 0 {
+            unsafe {
+                seen_task_wait(this.nativeHandle)
+                let _ = seen_task_take_result(this.nativeHandle)
+            }
+            this.nativeHandle = 0
+        }
         this.done = true
+        this.cancelled = true
+    }
+
+    pub fun wasCancelled() r: Bool {
+        return this.cancelled or this.token.isCancelled()
     }
 
     pub fun isDone() r: Bool {
-        return this.done
+        if this.done { return true }
+        if this.nativeHandle != 0 {
+            var d: Int = 0
+            unsafe { d = seen_task_is_done(this.nativeHandle) }
+            return d != 0
+        }
+        return false
     }
 }

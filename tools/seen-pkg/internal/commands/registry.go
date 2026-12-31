@@ -32,7 +32,7 @@ const seenDevelopmentTrustedRootSHA256 = "bd7987e88034bf219594c75dee0d51eb60a3fb
 //go:embed trust/seen-dev-root.json
 var seenDevelopmentTrustedRoot string
 
-const seenProductionTrustedRootSHA256 = "f05e52266fbe56f24727eff6541cdbc6508f2275b21d1dd0fc3667a0dcca9d1e"
+const seenProductionTrustedRootSHA256 = "bb95d8947cc8c6dc90e049a99bb44f25d0bb79016d99792c6e2d55bf4313e6af"
 
 //go:embed trust/seen-prod-root.json
 var seenProductionTrustedRoot string

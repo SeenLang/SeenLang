@@ -268,7 +268,8 @@
       "name": "SDL_CloseGamepad",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -282,7 +283,8 @@
       "name": "SDL_CreateWindow",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -303,13 +305,15 @@
       "name": "SDL_DelayPrecise",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_DestroyAudioStream",
       "abi": "C",
       "sources": [
+        "packages/seen_audio/src/runtime.seen",
         "packages/seen_sdl3/src/sdl3.seen"
       ]
     },
@@ -317,7 +321,8 @@
       "name": "SDL_DestroyWindow",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -359,7 +364,15 @@
       "name": "SDL_GetAudioStreamQueued",
       "abi": "C",
       "sources": [
+        "packages/seen_audio/src/runtime.seen",
         "packages/seen_sdl3/src/sdl3.seen"
+      ]
+    },
+    {
+      "name": "SDL_GetBasePath",
+      "abi": "C",
+      "sources": [
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -377,31 +390,43 @@
       ]
     },
     {
+      "name": "SDL_GetCurrentTime",
+      "abi": "C",
+      "sources": [
+        "packages/seen_window/src/runtime.seen"
+      ]
+    },
+    {
       "name": "SDL_GetCurrentVideoDriver",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_GetError",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_audio/src/platform/linux/sdl3.seen",
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_GetGamepadAxis",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_GetGamepadButton",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -422,7 +447,8 @@
       "name": "SDL_GetGamepadName",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -471,21 +497,31 @@
       "name": "SDL_GetPerformanceCounter",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_GetPerformanceFrequency",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "SDL_GetPrefPath",
+      "abi": "C",
+      "sources": [
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_GetRelativeMouseState",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -499,7 +535,8 @@
       "name": "SDL_GetTicks",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -548,7 +585,8 @@
       "name": "SDL_GetWindowSizeInPixels",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -583,14 +621,16 @@
       "name": "SDL_Init",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_InitSubSystem",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -598,6 +638,20 @@
       "abi": "C",
       "sources": [
         "packages/seen_sdl3/src/sdl3.seen"
+      ]
+    },
+    {
+      "name": "SDL_LoadFunction",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_vk/src/headset.seen"
+      ]
+    },
+    {
+      "name": "SDL_LoadObject",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_vk/src/headset.seen"
       ]
     },
     {
@@ -639,6 +693,7 @@
       "name": "SDL_OpenAudioDeviceStream",
       "abi": "C",
       "sources": [
+        "packages/seen_audio/src/runtime.seen",
         "packages/seen_sdl3/src/sdl3.seen"
       ]
     },
@@ -646,7 +701,8 @@
       "name": "SDL_OpenGamepad",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -660,7 +716,8 @@
       "name": "SDL_PollEvent",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -681,6 +738,7 @@
       "name": "SDL_PutAudioStreamData",
       "abi": "C",
       "sources": [
+        "packages/seen_audio/src/runtime.seen",
         "packages/seen_sdl3/src/sdl3.seen"
       ]
     },
@@ -695,7 +753,8 @@
       "name": "SDL_QuitSubSystem",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -716,6 +775,7 @@
       "name": "SDL_ResumeAudioStreamDevice",
       "abi": "C",
       "sources": [
+        "packages/seen_audio/src/runtime.seen",
         "packages/seen_sdl3/src/sdl3.seen"
       ]
     },
@@ -737,7 +797,8 @@
       "name": "SDL_SetHint",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -758,7 +819,8 @@
       "name": "SDL_SetWindowFullscreen",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -772,21 +834,24 @@
       "name": "SDL_SetWindowRelativeMouseMode",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_SetWindowSize",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_SetWindowTitle",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -800,21 +865,24 @@
       "name": "SDL_ShowWindow",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_StartTextInput",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
       "name": "SDL_StopTextInput",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -853,6 +921,13 @@
       ]
     },
     {
+      "name": "SDL_Vulkan_GetVkGetInstanceProcAddr",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_vk/src/headset.seen"
+      ]
+    },
+    {
       "name": "SDL_WaitEvent",
       "abi": "C",
       "sources": [
@@ -884,7 +959,8 @@
       "name": "SDL_free",
       "abi": "C",
       "sources": [
-        "packages/seen_sdl3/src/sdl3.seen"
+        "packages/seen_sdl3/src/sdl3.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -1493,15 +1569,25 @@
       "name": "__CloseFile",
       "abi": "Seen",
       "sources": [
+        "packages/seen_console/src/runtime.seen",
         "packages/seen_mem/src/memory.seen",
         "packages/seen_render/src/model_format.seen",
+        "packages/seen_runtime/src/memory.seen",
         "seen_std/src/io/file.seen"
+      ]
+    },
+    {
+      "name": "__Cos",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_math/src/runtime.seen"
       ]
     },
     {
       "name": "__CreateDirectory",
       "abi": "Seen",
       "sources": [
+        "packages/seen_console/src/runtime.seen",
         "seen_std/src/io/file.seen"
       ]
     },
@@ -1544,6 +1630,7 @@
       "name": "__FileExists",
       "abi": "Seen",
       "sources": [
+        "packages/seen_hot_reload/src/watch.seen",
         "seen_std/src/io/file.seen"
       ]
     },
@@ -1553,6 +1640,7 @@
       "sources": [
         "packages/seen_mem/src/memory.seen",
         "packages/seen_render/src/model_format.seen",
+        "packages/seen_runtime/src/memory.seen",
         "seen_std/src/io/file.seen"
       ]
     },
@@ -1588,8 +1676,10 @@
       "name": "__OpenFile",
       "abi": "Seen",
       "sources": [
+        "packages/seen_console/src/runtime.seen",
         "packages/seen_mem/src/memory.seen",
         "packages/seen_render/src/model_format.seen",
+        "packages/seen_runtime/src/memory.seen",
         "seen_std/src/io/file.seen"
       ]
     },
@@ -1618,6 +1708,7 @@
       "name": "__ReadFile",
       "abi": "Seen",
       "sources": [
+        "packages/seen_console/src/runtime.seen",
         "seen_std/src/io/file.seen"
       ]
     },
@@ -1625,7 +1716,11 @@
       "name": "__ReadFileBytes",
       "abi": "Seen",
       "sources": [
+        "packages/seen_audio/src/engine_wav.seen",
+        "packages/seen_audio/src/spatial.seen",
+        "packages/seen_hot_reload/src/watch.seen",
         "packages/seen_mem/src/memory.seen",
+        "packages/seen_runtime/src/memory.seen",
         "seen_std/src/io/file.seen"
       ]
     },
@@ -1658,6 +1753,27 @@
       ]
     },
     {
+      "name": "__Sin",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_math/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "__Sqrt",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_math/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "__Tan",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_math/src/runtime.seen"
+      ]
+    },
+    {
       "name": "__ThreadCurrent",
       "abi": "Seen",
       "sources": [
@@ -1682,6 +1798,7 @@
       "name": "__WriteFile",
       "abi": "Seen",
       "sources": [
+        "packages/seen_console/src/runtime.seen",
         "seen_std/src/io/file.seen"
       ]
     },
@@ -2343,7 +2460,15 @@
       "sources": [
         "packages/seen_mem/src/memory.seen",
         "packages/seen_platform_darwin/src/coreaudio.seen",
-        "packages/seen_platform_linux/src/wayland.seen"
+        "packages/seen_platform_linux/src/wayland.seen",
+        "packages/seen_runtime/src/memory.seen"
+      ]
+    },
+    {
+      "name": "chdir",
+      "abi": "C",
+      "sources": [
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -2429,7 +2554,16 @@
       "name": "fclose",
       "abi": "Seen",
       "sources": [
+        "packages/seen_audio/src/stream.seen",
+        "packages/seen_render/src/video_avi.seen",
         "packages/seen_vk/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "fcntl",
+      "abi": "C",
+      "sources": [
+        "packages/seen_console/src/runtime.seen"
       ]
     },
     {
@@ -2443,6 +2577,8 @@
       "name": "fopen",
       "abi": "Seen",
       "sources": [
+        "packages/seen_audio/src/stream.seen",
+        "packages/seen_render/src/video_avi.seen",
         "packages/seen_vk/src/runtime.seen"
       ]
     },
@@ -2450,7 +2586,10 @@
       "name": "fread",
       "abi": "Seen",
       "sources": [
+        "packages/seen_audio/src/stream.seen",
         "packages/seen_mem/src/memory.seen",
+        "packages/seen_render/src/video_avi.seen",
+        "packages/seen_runtime/src/memory.seen",
         "packages/seen_vk/src/runtime.seen"
       ]
     },
@@ -2458,7 +2597,6 @@
       "name": "free",
       "abi": "C",
       "sources": [
-        "packages/seen_mem/src/memory.seen",
         "packages/seen_platform_darwin/src/coreaudio.seen"
       ]
     },
@@ -2466,6 +2604,8 @@
       "name": "fseek",
       "abi": "Seen",
       "sources": [
+        "packages/seen_audio/src/stream.seen",
+        "packages/seen_render/src/video_avi.seen",
         "packages/seen_vk/src/runtime.seen"
       ]
     },
@@ -2488,6 +2628,27 @@
       "abi": "Seen",
       "sources": [
         "packages/seen_vk/src/readback.seen"
+      ]
+    },
+    {
+      "name": "getenv",
+      "abi": "C",
+      "sources": [
+        "packages/seen_window/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "hearton_float_to_str",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_console/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "hearton_int_to_str",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_console/src/runtime.seen"
       ]
     },
     {
@@ -3278,7 +3439,8 @@
       "name": "memcpy",
       "abi": "C",
       "sources": [
-        "packages/seen_mem/src/memory.seen"
+        "packages/seen_mem/src/memory.seen",
+        "packages/seen_runtime/src/memory.seen"
       ]
     },
     {
@@ -3314,6 +3476,41 @@
       "abi": "C",
       "sources": [
         "packages/seen_platform_linux/src/evdev.seen"
+      ]
+    },
+    {
+      "name": "ov_clear",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/stream.seen"
+      ]
+    },
+    {
+      "name": "ov_fopen",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/stream.seen"
+      ]
+    },
+    {
+      "name": "ov_pcm_seek",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/stream.seen"
+      ]
+    },
+    {
+      "name": "ov_pcm_total",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/stream.seen"
+      ]
+    },
+    {
+      "name": "ov_read",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/stream.seen"
       ]
     },
     {
@@ -3405,6 +3602,13 @@
       "abi": "C",
       "sources": [
         "packages/seen_platform_linux/src/pipewire.seen"
+      ]
+    },
+    {
+      "name": "read",
+      "abi": "C",
+      "sources": [
+        "packages/seen_console/src/runtime.seen"
       ]
     },
     {
@@ -3872,6 +4076,90 @@
       ]
     },
     {
+      "name": "seen_cancel_create",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_cancel_is_cancelled",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_cancel_trigger",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_close",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_create",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_destroy",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_is_closed",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_len",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_recv",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_send",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_try_recv",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_chan_try_send",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
       "name": "seen_char_to_owned_string",
       "abi": "C",
       "sources": [
@@ -3913,7 +4201,8 @@
       "name": "seen_cstr_free",
       "abi": "Seen",
       "sources": [
-        "packages/seen_vk/src/runtime.seen"
+        "packages/seen_vk/src/runtime.seen",
+        "packages/seen_window/src/runtime.seen"
       ]
     },
     {
@@ -4155,6 +4444,48 @@
       ]
     },
     {
+      "name": "seen_deque_create",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_deque_destroy",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_deque_len",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_deque_pop_local",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_deque_push_local",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_deque_steal",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
       "name": "seen_deterministic_argument_view",
       "abi": "C",
       "sources": [
@@ -4183,17 +4514,47 @@
       ]
     },
     {
+      "name": "seen_error_clear",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_runtime/src/error.seen"
+      ]
+    },
+    {
+      "name": "seen_error_code",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_runtime/src/error.seen"
+      ]
+    },
+    {
+      "name": "seen_error_message_len",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_runtime/src/error.seen"
+      ]
+    },
+    {
       "name": "seen_error_message_ptr",
       "abi": "Seen",
       "sources": [
-        "packages/seen_mem/src/error.seen"
+        "packages/seen_mem/src/error.seen",
+        "packages/seen_runtime/src/error.seen"
       ]
     },
     {
       "name": "seen_error_set_cstr",
       "abi": "C",
       "sources": [
-        "packages/seen_mem/src/error.seen"
+        "packages/seen_mem/src/error.seen",
+        "packages/seen_runtime/src/error.seen"
+      ]
+    },
+    {
+      "name": "seen_error_subsystem",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_runtime/src/error.seen"
       ]
     },
     {
@@ -5739,6 +6100,13 @@
       ]
     },
     {
+      "name": "seen_pool_create",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
       "name": "seen_pool_free",
       "abi": "C",
       "sources": [
@@ -5787,6 +6155,27 @@
       "abi": "Seen",
       "sources": [
         "seen_std/src/memory/pool_region.seen"
+      ]
+    },
+    {
+      "name": "seen_pool_shutdown",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_pool_submit",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
+      ]
+    },
+    {
+      "name": "seen_pool_submit2",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/async/concurrency.seen"
       ]
     },
     {
@@ -6111,6 +6500,7 @@
       "name": "seen_string_clone_owned",
       "abi": "C",
       "sources": [
+        "packages/seen_qwen/src/model/cpu_engine.seen",
         "packages/seen_safetensors/src/safetensors.seen",
         "packages/seen_tokenizers/src/bpe.seen",
         "packages/seen_tokenizers/src/json.seen",
@@ -6120,6 +6510,13 @@
         "seen_std/src/json/builder.seen",
         "seen_std/src/json/float_format.seen",
         "seen_std/src/json/value.seen"
+      ]
+    },
+    {
+      "name": "seen_string_contains",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_console/src/runtime.seen"
       ]
     },
     {
@@ -6156,6 +6553,9 @@
       "sources": [
         "compiler_seen/src/codegen/ir_autofree_state.seen",
         "compiler_seen/src/codegen/ir_variable_driver.seen",
+        "packages/seen_qwen/src/model/cpu_engine.seen",
+        "packages/seen_qwen/src/model/tensor_catalog.seen",
+        "packages/seen_qwen/src/tokenizer/tokenizer.seen",
         "packages/seen_safetensors/src/safetensors.seen",
         "packages/seen_tokenizers/src/bpe.seen",
         "packages/seen_tokenizers/src/json.seen",
@@ -6177,10 +6577,25 @@
       ]
     },
     {
+      "name": "seen_string_token",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_console/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "seen_string_token_count",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_console/src/runtime.seen"
+      ]
+    },
+    {
       "name": "seen_string_view_bytes",
       "abi": "C",
       "sources": [
         "compiler_seen/src/codegen/gpu_bytes.seen",
+        "packages/seen_qwen/src/model/cpu_engine.seen",
         "packages/seen_safetensors/src/safetensors.seen",
         "packages/seen_vulkan_compute/src/vulkan_pipeline_cache.seen",
         "packages/seen_vulkan_compute/src/vulkan_properties.seen",
@@ -6409,6 +6824,48 @@
       "abi": "C",
       "sources": [
         "seen_std/src/sync/mutex.seen"
+      ]
+    },
+    {
+      "name": "seen_task_is_done",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_task_spawn_fn",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_task_spawn_fn2",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_task_take_result",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_task_wait",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
+      ]
+    },
+    {
+      "name": "seen_task_was_cancelled",
+      "abi": "C",
+      "sources": [
+        "seen_std/src/core/task_handle.seen"
       ]
     },
     {
@@ -7496,6 +7953,13 @@
       ]
     },
     {
+      "name": "vkCmdDispatchIndirect",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_vk/src/runtime.seen"
+      ]
+    },
+    {
       "name": "vkCmdDraw",
       "abi": "Seen",
       "sources": [
@@ -7511,6 +7975,13 @@
     },
     {
       "name": "vkCmdDrawIndexedIndirect",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_vk/src/runtime.seen"
+      ]
+    },
+    {
+      "name": "vkCmdDrawIndirect",
       "abi": "Seen",
       "sources": [
         "packages/seen_vk/src/runtime.seen"
@@ -8390,6 +8861,132 @@
       "abi": "C",
       "sources": [
         "packages/seen_vulkan_compute/src/vulkan_transfer_abi.seen"
+      ]
+    },
+    {
+      "name": "vorbis_block_clear",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_block_init",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_comment_clear",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_comment_init",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_dsp_clear",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_info_clear",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_info_init",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_synthesis",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_synthesis_blockin",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_synthesis_headerin",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_synthesis_init",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_synthesis_pcmout",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vorbis_synthesis_read",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_audio/src/vorbis_packets.seen"
+      ]
+    },
+    {
+      "name": "vpx_codec_dec_init_ver",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_render/src/video_vp8.seen"
+      ]
+    },
+    {
+      "name": "vpx_codec_decode",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_render/src/video_vp8.seen"
+      ]
+    },
+    {
+      "name": "vpx_codec_destroy",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_render/src/video_vp8.seen"
+      ]
+    },
+    {
+      "name": "vpx_codec_get_frame",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_render/src/video_vp8.seen"
+      ]
+    },
+    {
+      "name": "vpx_codec_vp8_dx",
+      "abi": "Seen",
+      "sources": [
+        "packages/seen_render/src/video_vp8.seen"
       ]
     },
     {

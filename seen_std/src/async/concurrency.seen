@@ -1,65 +1,155 @@
-/// Structured concurrency utilities in seen_std: bounded channels, scoped
-/// thread pools, and work-stealing queues built on core.task_handle.
+/// Structured concurrency utilities in seen_std: thread-safe bounded channels,
+/// real OS-backed scoped thread pools, and concurrent work-stealing deques
+/// built on `core.task_handle`.
+///
+/// On native targets (Linux, macOS, Windows), all primitives are backed by
+/// mutex/condvar OS synchronization and real worker threads.
+/// On `wasm32-unknown-unknown`, tasks execute synchronously inline and channel/
+/// deque operations are non-blocking single-threaded operations.
 
 import core.option.{Option, Some, None}
 import core.task_handle.{TaskHandle, CancelToken}
 
+extern "C" fun seen_chan_create(capacity: Int) r: Int
+extern "C" fun seen_chan_send(handle: Int, value: Int) r: Int
+extern "C" fun seen_chan_try_send(handle: Int, value: Int) r: Int
+extern "C" fun seen_chan_recv(handle: Int, outValue: *Int) r: Int
+extern "C" fun seen_chan_try_recv(handle: Int, outValue: *Int) r: Int
+extern "C" fun seen_chan_close(handle: Int) r: Void
+extern "C" fun seen_chan_is_closed(handle: Int) r: Int
+extern "C" fun seen_chan_len(handle: Int) r: Int
+extern "C" fun seen_chan_destroy(handle: Int) r: Void
+
+extern "C" fun seen_pool_create(workers: Int) r: Int
+extern "C" fun seen_pool_submit(poolHandle: Int, fnPtr: Int, arg: Int, cancelHandle: Int) r: Int
+extern "C" fun seen_pool_submit2(poolHandle: Int, fnPtr: Int, arg1: Int, arg2: Int, cancelHandle: Int) r: Int
+extern "C" fun seen_pool_shutdown(poolHandle: Int) r: Void
+
+extern "C" fun seen_deque_create() r: Int
+extern "C" fun seen_deque_push_local(handle: Int, taskId: Int) r: Void
+extern "C" fun seen_deque_pop_local(handle: Int, outValue: *Int) r: Int
+extern "C" fun seen_deque_steal(handle: Int, outValue: *Int) r: Int
+extern "C" fun seen_deque_len(handle: Int) r: Int
+extern "C" fun seen_deque_destroy(handle: Int) r: Void
+
 pub class BoundedIntChannel {
-    var items: Array<Int>
-    var capacity: Int
-    var closed: Bool
+    var handle: Int
 
     pub static fun withCapacity(capacity: Int) r: BoundedIntChannel {
         let cap = if capacity < 1 { 1 } else { capacity }
-        return BoundedIntChannel{ items: Array<Int>(), capacity: cap, closed: false }
+        var h: Int = 0
+        unsafe { h = seen_chan_create(cap) }
+        return BoundedIntChannel{ handle: h }
     }
 
+    pub static fun fromHandle(handle: Int) r: BoundedIntChannel {
+        return BoundedIntChannel{ handle: handle }
+    }
+
+    pub fun rawHandle() r: Int {
+        return this.handle
+    }
+
+    /// Blocking send; waits while full, returns `false` if closed.
+    pub fun send(value: Int) r: Bool {
+        var ok: Int = 0
+        unsafe { ok = seen_chan_send(this.handle, value) }
+        return ok != 0
+    }
+
+    /// Non-blocking send; returns `false` if full or closed.
     pub fun trySend(value: Int) r: Bool {
-        if this.closed or this.items.length() >= this.capacity {
-            return false
-        }
-        this.items.push(value)
-        return true
+        var ok: Int = 0
+        unsafe { ok = seen_chan_try_send(this.handle, value) }
+        return ok != 0
     }
 
-    pub fun tryRecv() r: Option<Int> {
-        if this.items.length() == 0 {
+    /// Blocking receive; waits while empty, returns `None()` when closed and drained.
+    pub fun recv() r: Option<Int> {
+        var out: Int = 0
+        var ok: Int = 0
+        unsafe { ok = seen_chan_recv(this.handle, &out) }
+        if ok == 0 {
             return None()
         }
-        let first = this.items[0]
-        let rest = Array<Int>()
-        var i = 1
-        while i < this.items.length() {
-            rest.push(this.items[i])
-            i = i + 1
-        }
-        this.items = rest
-        return Some(first)
+        return Some(out)
     }
 
+    /// Non-blocking receive; returns `None()` if currently empty.
+    pub fun tryRecv() r: Option<Int> {
+        var out: Int = 0
+        var ok: Int = 0
+        unsafe { ok = seen_chan_try_recv(this.handle, &out) }
+        if ok == 0 {
+            return None()
+        }
+        return Some(out)
+    }
+
+    /// Close the channel and wake all blocked senders and receivers.
     pub fun close() r: Void {
-        this.closed = true
+        unsafe { seen_chan_close(this.handle) }
     }
 
     pub fun isClosed() r: Bool {
-        return this.closed
+        var c: Int = 0
+        unsafe { c = seen_chan_is_closed(this.handle) }
+        return c != 0
     }
 
     pub fun len() r: Int {
-        return this.items.length()
+        var n: Int = 0
+        unsafe { n = seen_chan_len(this.handle) }
+        return n
+    }
+
+    pub fun destroy() r: Void {
+        if this.handle != 0 {
+            unsafe { seen_chan_destroy(this.handle) }
+            this.handle = 0
+        }
     }
 }
 
 pub class ScopedThreadPool {
     pub var workers: Int
+    var poolHandle: Int
     var token: CancelToken
     var nextId: Int
 
     pub static fun new(workers: Int) r: ScopedThreadPool {
         let w = if workers < 1 { 1 } else { workers }
-        return ScopedThreadPool{ workers: w, token: CancelToken.root(), nextId: 1 }
+        var ph: Int = 0
+        unsafe { ph = seen_pool_create(w) }
+        return ScopedThreadPool{
+            workers: w,
+            poolHandle: ph,
+            token: CancelToken.root(),
+            nextId: 1
+        }
     }
 
+    /// Submit `fnPtr(arg, cancelHandle) -> Int` to the worker pool.
+    pub fun submit(fnPtr: Int, arg: Int) r: TaskHandle {
+        let id = this.nextId
+        this.nextId = this.nextId + 1
+        let childTok = this.token.child()
+        var nh: Int = 0
+        unsafe { nh = seen_pool_submit(this.poolHandle, fnPtr, arg, childTok.rawHandle()) }
+        return TaskHandle.fromNative(id, childTok, nh)
+    }
+
+    /// Submit `fnPtr(arg1, arg2, cancelHandle) -> Int` to the worker pool.
+    pub fun submit2(fnPtr: Int, arg1: Int, arg2: Int) r: TaskHandle {
+        let id = this.nextId
+        this.nextId = this.nextId + 1
+        let childTok = this.token.child()
+        var nh: Int = 0
+        unsafe { nh = seen_pool_submit2(this.poolHandle, fnPtr, arg1, arg2, childTok.rawHandle()) }
+        return TaskHandle.fromNative(id, childTok, nh)
+    }
+
+    /// Backwards-compatible precomputed value spawn.
     pub fun spawnTask(resultValue: Int) r: TaskHandle {
         let id = this.nextId
         this.nextId = this.nextId + 1
@@ -73,48 +163,66 @@ pub class ScopedThreadPool {
     pub fun isCancelled() r: Bool {
         return this.token.isCancelled()
     }
+
+    pub fun shutdown() r: Void {
+        if this.poolHandle != 0 {
+            unsafe { seen_pool_shutdown(this.poolHandle) }
+            this.poolHandle = 0
+        }
+    }
 }
 
 pub class WorkStealingDeque {
-    var items: Array<Int>
+    var handle: Int
 
     pub static fun new() r: WorkStealingDeque {
-        return WorkStealingDeque{ items: Array<Int>() }
+        var h: Int = 0
+        unsafe { h = seen_deque_create() }
+        return WorkStealingDeque{ handle: h }
+    }
+
+    pub static fun fromHandle(handle: Int) r: WorkStealingDeque {
+        return WorkStealingDeque{ handle: handle }
+    }
+
+    pub fun rawHandle() r: Int {
+        return this.handle
     }
 
     pub fun pushLocal(taskId: Int) r: Void {
-        this.items.push(taskId)
+        unsafe { seen_deque_push_local(this.handle, taskId) }
     }
 
     pub fun popLocal() r: Option<Int> {
-        let n = this.items.length()
-        if n == 0 { return None() }
-        let last = this.items[n - 1]
-        let next = Array<Int>()
-        var i = 0
-        while i < n - 1 {
-            next.push(this.items[i])
-            i = i + 1
+        var out: Int = 0
+        var ok: Int = 0
+        unsafe { ok = seen_deque_pop_local(this.handle, &out) }
+        if ok == 0 {
+            return None()
         }
-        this.items = next
-        return Some(last)
+        return Some(out)
     }
 
     pub fun steal() r: Option<Int> {
-        let n = this.items.length()
-        if n == 0 { return None() }
-        let head = this.items[0]
-        let next = Array<Int>()
-        var i = 1
-        while i < n {
-            next.push(this.items[i])
-            i = i + 1
+        var out: Int = 0
+        var ok: Int = 0
+        unsafe { ok = seen_deque_steal(this.handle, &out) }
+        if ok == 0 {
+            return None()
         }
-        this.items = next
-        return Some(head)
+        return Some(out)
     }
 
     pub fun len() r: Int {
-        return this.items.length()
+        var n: Int = 0
+        unsafe { n = seen_deque_len(this.handle) }
+        return n
+    }
+
+    pub fun destroy() r: Void {
+        if this.handle != 0 {
+            unsafe { seen_deque_destroy(this.handle) }
+            this.handle = 0
+        }
     }
 }

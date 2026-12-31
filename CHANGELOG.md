@@ -5,6 +5,44 @@ All notable changes to the Seen compiler will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.29.0] - 2026-12-31
+
+### Added & Improved
+- **Exact IEEE-754 inlineable math (`seen_runtime`)**:
+  - Implemented exact double-precision (≤ 1–2 ULP vs glibc `libm`, FDLIBM / Cody-Waite range reduction + minimax rational polynomials) `__Exp`, `__Sinh`, `__Cosh`, `__Tanh`, and `__Asin` directly in the LTO-linked runtime bitcode, delegating extreme/subnormal/NaN edge cases to `libm`. Eliminates PLT/ABI call overhead in tight math loops (`14_hyperbolic_pde`, `13_great_circle`) while preserving exact IEEE-754 precision.
+- **Pool allocator, drop glue, and runtime hot-path optimizations (`seen_runtime`, `compiler_seen`)**:
+  - Implemented depth-bounded hybrid recursive drop (`__fast_drop`) for non-hierarchy recursive classes without custom destructors: drops directly on the stack up to depth 128 and seamlessly spills to `seen_drop_frames_run` beyond that depth, preserving 100% stack-overflow and region-drop safety while eliminating iterative drop-frame overhead on normal trees.
+  - Added a 1-instruction TLS fast path in `seen_region_defer_drop` when no region is active, and an O(1) last-freed-slab cache in `seen_pool_free` (invalidated on slab retire/release).
+  - Avoided redundant `malloc_trim(0)` arena walks on `> 32 MiB` frees that glibc already `munmap()`s directly, while preserving RSS return behavior.
+  - Split `seen_bounds_check` into a single unsigned comparison `(uint64_t)idx >= (uint64_t)len` with a `cold, noinline, noreturn` trap path, preserving 100% bounds enforcement.
+- **Production OCI package registry TUF root**:
+  - Updated embedded `tools/seen-pkg/internal/commands/trust/seen-prod-root.json` and its SHA-256 pin in `tools/seen-pkg/internal/commands/registry.go` to trust the production OCI registry by default.
+
+### Fixed (from 0.28.0 verification)
+- **Real OS-threaded structured concurrency (`core.task_handle`, `async.concurrency`, `seen_runtime`)**:
+  - **Before:** `TaskHandle.spawn(id, token, value)` returned a precomputed value without spawning a thread; `BoundedIntChannel` was a single-threaded array; `ScopedThreadPool` and `WorkStealingDeque` did not synchronize across threads.
+  - **After:**
+    - `TaskHandle.spawnFn(id, token, fnPtr, arg)` and `TaskHandle.spawnFn2(id, token, fnPtr, arg1, arg2)` execute work on real OS worker threads (`pthread` on Linux/macOS, Win32 threads via `seen_compat_win32.h` on Windows). Existing `TaskHandle.spawn(id, token, value)` and `ScopedThreadPool.spawnTask(value)` remain supported for backwards compatibility.
+    - `CancelToken` is backed by an atomic parent-to-child cancellation tree (`seen_cancel_*`). Cooperative cancellation contract: workers receive `cancelHandle: Int` and poll `CancelToken.fromHandle(cancelHandle).isCancelled()` at loop/work boundaries; `TaskHandle.joinOption()` returns `None()` on cancellation and `Some(result)` on normal completion (distinguishing cancellation from a legitimate `-1` result), alongside `wasCancelled()`.
+    - `BoundedIntChannel` is thread-safe (mutex + `not_empty`/`not_full` condition variables) with blocking `send(value)` / `recv()`, non-blocking `trySend(value)` / `tryRecv()`, and `close()` broadcasting to wake all blocked senders and receivers.
+    - `ScopedThreadPool` spawns real OS worker threads and dispatches work via `submit(fnPtr, arg)` / `submit2(fnPtr, arg1, arg2)` returning enforced `TaskHandle`s (`E_TASK_UNJOINED` / `E_TASK_ESCAPE`), with `shutdown()` joining all workers.
+    - `WorkStealingDeque` is thread-safe under concurrent `pushLocal` / `popLocal` / `steal`.
+    - **WASM32 target (`wasm32-unknown-unknown`)**: degrades explicitly to synchronous inline execution (`seen_runtime_wasm.c`) since WebAssembly has no OS threads; never silently pretends parallelism.
+- **Agent guide and skill completeness (`seen guide`, `skills/seen/SKILL.md`)**:
+  - **Before:** `capabilities` documented only `@using(...)` tokens; `syntax` omitted `Serialize, Deserialize`; structured concurrency had no dedicated runnable guide section.
+  - **After:** `seen guide` (and byte-identical `skills/seen/SKILL.md`) documents `needs { Gpu, Fs, Net, Clock }`, `E_EFFECT_MISSING`, handler packages, coexistence with `@using(...)`, `@derive(Serialize, Deserialize)` with `schemaVersion`/`toVersionedBytes`/`fromVersionedBytes`, and a new `concurrency` topic with runnable examples for `TaskHandle`, `CancelToken`, `BoundedIntChannel`, `ScopedThreadPool`, and `WorkStealingDeque`.
+- **`seen run` JIT `lli` tool discovery (`compiler_seen/src/main_compiler.seen`)**:
+  - **Before:** `seen run` ran `which lli`, ignoring `SEEN_LLVM_BIN` / `LLVM_BIN` and falling back to AOT (~5.8s) even when `SEEN_LLVM_BIN` contained `lli`.
+  - **After:** Resolves `lli` via `SEEN_LLVM_BIN`, `LLVM_BIN`, sibling of `opt`, `PATH`, and Homebrew paths; when genuinely absent, the fallback message lists every location searched before falling back to AOT.
+- **Canonical `core.serde` traits and `@linear` package destructors**:
+  - Fixed `seen_std/src/core/serde.seen` to use valid `trait Serialize` / `trait Deserialize` syntax without duplicate `schemaVersion` declarations (`expectedSchemaVersion()` on `Deserialize`), unblocking `seen/serde-json` and `seen/serde-bin`.
+  - Fixed `@linear` handle destructors (`destroy`/`release`/`close`) in `seen/vk` (`0.2.1`), `seen/compute` (`0.2.1`), and `seen/audio` (`0.2.1`) to call `this.free()` so they pass `E_LINEAR_LEAK` checking cleanly.
+- **Task-scope diagnostics for `ScopedThreadPool` only**:
+  - The structured-concurrency checker now recognizes `ScopedThreadPool` receivers (locals created by `ScopedThreadPool.new`, typed parameters/fields, and aliases) for `submit`/`submit2`/`spawnTask` instead of treating every method with those names as a task spawn. Ordinary project methods named `submit` no longer produce false `E_TASK_ESCAPE`/`E_TASK_UNJOINED` diagnostics, while unjoined or escaped pool handles still fail.
+- **Precompiled stdlib interface cache (`siface-v3`)**:
+  - Fixed `stripFunctionBodiesForIface` to ignore `{`/`}` inside string literals and line comments and to verify that stripped interfaces parse with the exact same declaration count before writing `.siface` cache files, fixing `E_TYPE_UNKNOWN` on `executor_core.seen`/`multithread.seen` under cached stdlib builds.
+- Added end-to-end verification script `tests/misc_root_tests/seen_0281_verification.sh` covering parallel chunk-meshing speedup, cooperative cancellation, MPMC channel & deque stress, ThreadSanitizer clean run, JIT `lli` discovery + fallback, comptime `E_COMPTIME_EFFECT` negative/positive cases, `seen fuzz --sanitize=address`, and pure-vs-effectful IR diff.
+
 ## [0.28.0] - 2026-12-31
 
 ### Added

@@ -33,7 +33,7 @@ prints one topic. The first line carries the compiler version, so a version
 bump must update both copies.
 
 <!-- seen-guide:begin -->
-Seen guide 0.28.0
+Seen guide 0.29.0
 
 ## overview
 Seen is a self-hosted systems language with an LLVM backend, always-on
@@ -45,8 +45,14 @@ runtime reflection, and no macro language.
 Functions use `fun name(a: Int) r: Int { return a }`. Bindings use `let`
 (immutable) and `var` (mutable). Types use `class`, `enum`, `Result<T, E>`,
 `Option<T>`, and nullable `T?` with `?` propagation and exhaustive `when`.
-Compile-time synthesis uses `@derive(Clone, Eq, Hash, Debug, Json, Cli)`.
-Fixed-length arrays spell `T[N]`; general dynamic collections use `Array<T>`.
+Compile-time synthesis uses `@derive(Clone, Eq, Hash, Debug, Json, Cli,
+Serialize, Deserialize)`. Fixed-length arrays spell `T[N]`; general dynamic
+collections use `Array<T>`.
+Versioned derive serialization example (`core.serde`):
+  @derive(Serialize, Deserialize) class SaveData { pub var hp: Int }
+  let ver = SaveData.schemaVersion()
+  let bytes = data.toVersionedBytes()
+  let loaded = SaveData.fromVersionedBytes(bytes, ver) // null on version mismatch
 
 ## commands
 seen compile <input.seen> [output]   build a binary or artifact
@@ -77,11 +83,42 @@ consumption on every exit path (E_LINEAR_LEAK / E_LINEAR_DOUBLE_CONSUME).
 Bounds checks stay on; `seen compile --report-elision` audits proofs.
 `seen check --explain-conventions` prints inferred parameter conventions.
 
+## concurrency
+Structured concurrency lives in stdlib (`core.task_handle`, `async.concurrency`).
+Every spawned `TaskHandle` must be joined or cancelled before scope exit
+(enforced by `E_TASK_UNJOINED` and `E_TASK_ESCAPE`). On native targets tasks
+run on real OS threads; on `wasm32-unknown-unknown` they degrade explicitly
+to synchronous inline execution.
+Cooperative cancellation: worker functions receive `(arg: Int, cancelHandle: Int)`
+and poll `CancelToken.fromHandle(cancelHandle).isCancelled()` at loop boundaries;
+`joinOption()` returns `None()` when cancelled and `Some(val)` on completion.
+Examples:
+  // TaskHandle + CancelToken (`import core.task_handle.{TaskHandle, CancelToken}`)
+  fun work(x: Int, ch: Int) r: Int { if CancelToken.fromHandle(ch).isCancelled() { return -1 }; return x * 2 }
+  let tok = CancelToken.root()
+  let h = TaskHandle.spawnFn(1, tok.child(), work as Int, 21)
+  let res = h.joinOption() // Some(42)
+  // BoundedIntChannel (`import async.concurrency.{BoundedIntChannel}`)
+  let ch = BoundedIntChannel.withCapacity(16)
+  ch.send(7); let v = ch.recv(); ch.close(); ch.destroy()
+  // ScopedThreadPool (`import async.concurrency.{ScopedThreadPool}`)
+  let pool = ScopedThreadPool.new(4)
+  let t = pool.submit(work as Int, 10); let out = t.join(); pool.shutdown()
+  // WorkStealingDeque (`import async.concurrency.{WorkStealingDeque}`)
+  let dq = WorkStealingDeque.new()
+  dq.pushLocal(1); let stolen = dq.steal(); dq.destroy()
+
 ## capabilities
-Functions declare effects with `@using(FileToken, NetToken, ProcessToken,
-EnvToken, DynLoadToken, AllToken)`. Tokens are validated against the closed
-vocabulary (E016) and propagate across callers at compile time with zero
-runtime cost; capability widening is always explicit.
+Typed effects declare algebraic capabilities via `needs { Gpu, Fs, Net, Clock }`.
+Pure functions declare nothing; calling an effectful function without declaring
+its effect is a compile error (`E_EFFECT_MISSING`). Effects propagate across
+callers and erase completely at codegen (zero runtime cost). Handler packages:
+`seen/compute`, `seen/cuda`, `seen/vulkan-compute` (`Gpu`); `seen/platform-*`
+(`Fs`, `Net`, `Clock`); `seen/hot-reload` validates effect declarations on reload.
+Low-level OS capability tokens `@using(FileToken, NetToken, ProcessToken,
+EnvToken, DynLoadToken, AllToken)` coexist with `needs`: `@using` validates
+closed-vocabulary tokens (`E016`), while `needs` tracks domain effects
+(`E_EFFECT_MISSING`); both are compile-time only and never widen implicitly.
 
 ## determinism
 Deterministic mode rejects nondeterministic facilities with core.004d

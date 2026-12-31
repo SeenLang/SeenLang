@@ -1464,4 +1464,40 @@ int32_t seen_spirv_validate_binary(SeenString binary, int32_t vulkan_version);
 // profiler runtime required).
 void seen_fuzz_record_edge(int64_t edge_id);
 
+// ============================================================================
+// Structured Concurrency Runtime (core.task_handle + async.concurrency)
+// ============================================================================
+int64_t seen_cancel_create(int64_t parent_handle);
+void    seen_cancel_trigger(int64_t handle);
+int64_t seen_cancel_is_cancelled(int64_t handle);
+
+int64_t seen_task_spawn_fn(int64_t fn_ptr, int64_t arg, int64_t cancel_handle);
+int64_t seen_task_spawn_fn2(int64_t fn_ptr, int64_t arg1, int64_t arg2, int64_t cancel_handle);
+void    seen_task_wait(int64_t handle);
+int64_t seen_task_was_cancelled(int64_t handle);
+int64_t seen_task_is_done(int64_t handle);
+int64_t seen_task_take_result(int64_t handle);
+
+int64_t seen_chan_create(int64_t capacity);
+int64_t seen_chan_send(int64_t handle, int64_t value);
+int64_t seen_chan_try_send(int64_t handle, int64_t value);
+int64_t seen_chan_recv(int64_t handle, int64_t* out_value);
+int64_t seen_chan_try_recv(int64_t handle, int64_t* out_value);
+void    seen_chan_close(int64_t handle);
+int64_t seen_chan_is_closed(int64_t handle);
+int64_t seen_chan_len(int64_t handle);
+void    seen_chan_destroy(int64_t handle);
+
+int64_t seen_pool_create(int64_t workers);
+int64_t seen_pool_submit(int64_t pool_handle, int64_t fn_ptr, int64_t arg, int64_t cancel_handle);
+int64_t seen_pool_submit2(int64_t pool_handle, int64_t fn_ptr, int64_t arg1, int64_t arg2, int64_t cancel_handle);
+void    seen_pool_shutdown(int64_t pool_handle);
+
+int64_t seen_deque_create(void);
+void    seen_deque_push_local(int64_t handle, int64_t task_id);
+int64_t seen_deque_pop_local(int64_t handle, int64_t* out_value);
+int64_t seen_deque_steal(int64_t handle, int64_t* out_value);
+int64_t seen_deque_len(int64_t handle);
+void    seen_deque_destroy(int64_t handle);
+
 #endif // SEEN_RUNTIME_H

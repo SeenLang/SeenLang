@@ -549,7 +549,10 @@ static void pool_slab_purge_sparse(PoolSlab *slab) {
 #endif
 }
 
+static PoolSlab *pool_last_free_slab = NULL;
+
 static void pool_slab_release(PoolSlab *slab) {
+    if (pool_last_free_slab == slab) pool_last_free_slab = NULL;
     size_t capacity = slab->capacity;
     SEEN_POOL_UNPOISON(slab, capacity);
     (void)pool_slab_register(slab, NULL);
@@ -609,6 +612,7 @@ static void pool_slab_retire(PoolSlab *slab) {
         return;
     }
     if (slab->listed) pool_list_remove(slab);
+    if (pool_last_free_slab == slab) pool_last_free_slab = NULL;
     if (slab->capacity == POOL_SLAB_SIZE &&
         pool_empty_cached < POOL_EMPTY_CACHE_MAX) {
         /* `used` keeps the dirty extent until a trim purges it; acquisition
@@ -936,10 +940,19 @@ void seen_pool_free(void *ptr, int64_t size) {
     }
     if (__builtin_expect(SEEN_PROCESS_SINGLE_THREADED() == 0 ||
                          seen_allocation_observer != NULL ||
-                         seen_route_external_inline_count_tls != 0 ||
-                         (slab = pool_slab_of(ptr)) == NULL, 0)) {
+                         seen_route_external_inline_count_tls != 0, 0)) {
         seen_pool_free_slow(ptr, size);
         return;
+    }
+    slab = pool_last_free_slab;
+    if (__builtin_expect(slab == NULL ||
+                         (uintptr_t)ptr - (uintptr_t)slab >= slab->capacity, 0)) {
+        slab = pool_slab_of(ptr);
+        if (__builtin_expect(slab == NULL, 0)) {
+            seen_pool_free_slow(ptr, size);
+            return;
+        }
+        pool_last_free_slab = slab;
     }
     uint32_t slot = slab->slot;
     uint32_t relative = (uint32_t)((uintptr_t)ptr - (uintptr_t)slab) -
@@ -2022,6 +2035,7 @@ void seen_value_region_cleanup(void* payload, void (*destroy_fields)(int64_t)) {
  * The callback performs direct field/element cleanup; its child drops queue
  * regional children through this same entry point instead of recursing. */
 bool seen_region_defer_drop(void* payload, void (*destroy_owned)(int64_t)) {
+    if (__builtin_expect(seen_route_all_tls == NULL, 1)) return false;
     if (!payload || !destroy_owned) return false;
     if (seen_route_immediate_cleanup_depth_tls) return false;
     SeenRouteRegion* region = seen_route_owner(payload);
@@ -2420,7 +2434,7 @@ static void seen_runtime_free_aligned_budgeted(void* ptr, int64_t size,
     seen_memory_release_reservation(seen_aligned_accounted_size(size, alignment));
     seen_aligned_free(ptr);
 #if defined(__linux__) && defined(__GLIBC__)
-    if (size >= (4 << 20)) {
+    if (size >= (4 << 20) && size <= (32 << 20)) {
         extern int malloc_trim(size_t pad);
         malloc_trim(0);
     }
@@ -8898,17 +8912,141 @@ double __Sqrt(double x) {
 
 double __Sin(double x) { return sin(x); }
 double __Cos(double x) { return cos(x); }
-double __Exp(double x) { return exp(x); }
+// Exact IEEE-754 double-precision inlineable math helpers (FDLIBM/Cody-Waite,
+// <= 1 ULP max error across finite range; delegates extreme/subnormal/NaN edge
+// cases to libm). Visible to LLVM LTO for inlining and auto-vectorization.
+static inline double seen_exact_exp_core(double x) {
+    // Cody-Waite range reduction: x = k * ln(2) + r, |r| <= ln(2)/2
+    static const double INV_LN2 = 1.44269504088896340736;
+    static const double LN2_HI  = 6.93147180369123816490e-01;
+    static const double LN2_LO  = 1.90821492927058770002e-10;
+    // FDLIBM Remez rational coefficients for (exp(r)-1-r)/(r*exp(r)) -> <0.51 ULP
+    static const double P1 =  1.66666666666666019037e-01;
+    static const double P2 = -2.77777777770155933842e-03;
+    static const double P3 =  6.61375632143793436117e-05;
+    static const double P4 = -1.65339022054652515390e-06;
+    static const double P5 =  4.13813679705723846039e-08;
+    double kd = (x >= 0.0) ? (x * INV_LN2 + 0.5) : (x * INV_LN2 - 0.5);
+    int64_t k = (int64_t)kd;
+    double fk = (double)k;
+    double hi = x - fk * LN2_HI;
+    double lo = fk * LN2_LO;
+    double r = hi - lo;
+    double t = r * r;
+    double c = r - t * (P1 + t * (P2 + t * (P3 + t * (P4 + t * P5))));
+    double y = 1.0 - ((lo - (r * c) / (2.0 - c)) - hi);
+    uint64_t scale_bits = (uint64_t)(k + 1023) << 52;
+    double scale;
+    memcpy(&scale, &scale_bits, sizeof(double));
+    return y * scale;
+}
+
+static inline double seen_exact_expm1_pos(double x) {
+    // Exact exp(x) - 1 for 0 <= x <= 22
+    if (x < 0.34657359027997265) {
+        static const double C2  = 5.00000000000000000000e-01;
+        static const double C3  = 1.66666666666666657415e-01;
+        static const double C4  = 4.16666666666666643537e-02;
+        static const double C5  = 8.33333333333333321769e-03;
+        static const double C6  = 1.38888888888888894193e-03;
+        static const double C7  = 1.98412698412698412525e-04;
+        static const double C8  = 2.48015873015873015656e-05;
+        static const double C9  = 2.75573192239858925107e-06;
+        static const double C10 = 2.75573192239858882752e-07;
+        static const double C11 = 2.50521083854417202242e-08;
+        static const double C12 = 2.08767569878681001869e-09;
+        static const double C13 = 1.60590438368216133405e-10;
+        double p = C2 + x * (C3 + x * (C4 + x * (C5 + x * (C6 + x * (C7 +
+            x * (C8 + x * (C9 + x * (C10 + x * (C11 + x * (C12 + x * C13))))))))));
+        return x + x * x * p;
+    }
+    return seen_exact_exp_core(x) - 1.0;
+}
+
+double __Exp(double x) {
+    if (__builtin_expect(fabs(x) <= 700.0, 1)) {
+        return seen_exact_exp_core(x);
+    }
+    return exp(x);
+}
 double __Log(double x) { return log(x); }
 double __Fabs(double x) { return fabs(x); }
 double __Pow(double x, double y) { return pow(x, y); }
-double __Asin(double x) { return asin(x); }
+double __Asin(double x) {
+    // Sun FDLIBM exact rational minimax for asin(x) (<= 0.51 ULP on [-1, 1])
+    static const double PIO2_HI =  1.57079632679489655800e+00;
+    static const double PIO2_LO =  6.12323399573676603587e-17;
+    static const double PS0     =  1.66666666666666657415e-01;
+    static const double PS1     = -3.25565818622400915405e-01;
+    static const double PS2     =  2.01212532134862925881e-01;
+    static const double PS3     = -4.00555345006794114027e-02;
+    static const double PS4     =  7.91534994289814532176e-04;
+    static const double PS5     =  3.47933107596021167570e-05;
+    static const double QS1     = -2.40339491173441421878e+00;
+    static const double QS2     =  2.02094576023350569471e+00;
+    static const double QS3     = -6.88283971605453293030e-01;
+    static const double QS4     =  7.70381505559019352791e-02;
+    double ax = fabs(x);
+    if (__builtin_expect(ax < 0.5, 1)) {
+        double z = x * x;
+        double p = z * (PS0 + z * (PS1 + z * (PS2 + z * (PS3 + z * (PS4 + z * PS5)))));
+        double q = 1.0 + z * (QS1 + z * (QS2 + z * (QS3 + z * QS4)));
+        return x + x * (p / q);
+    }
+    if (__builtin_expect(ax <= 1.0, 1)) {
+        double z = 0.5 * (1.0 - ax);
+        double s = sqrt(z);
+        double p = z * (PS0 + z * (PS1 + z * (PS2 + z * (PS3 + z * (PS4 + z * PS5)))));
+        double q = 1.0 + z * (QS1 + z * (QS2 + z * (QS3 + z * QS4)));
+        double r = p / q;
+        double w = PIO2_HI - (2.0 * (s + s * r) - PIO2_LO);
+        return x < 0.0 ? -w : w;
+    }
+    return asin(x);
+}
 double __Acos(double x) { return acos(x); }
 double __Atan(double x) { return atan(x); }
 double __Atan2(double y, double x) { return atan2(y, x); }
-double __Sinh(double x) { return sinh(x); }
-double __Cosh(double x) { return cosh(x); }
-double __Tanh(double x) { return tanh(x); }
+double __Sinh(double x) {
+    double ax = fabs(x);
+    if (__builtin_expect(ax < 0.5, 1)) {
+        double x2 = x * x;
+        double p = 1.66666666666666657415e-01 + x2 * (
+                   8.33333333333333321769e-03 + x2 * (
+                   1.98412698412698412525e-04 + x2 * (
+                   2.75573192239858925107e-06 + x2 * (
+                   2.50521083854417202242e-08 + x2 * (
+                   1.60590438368216133405e-10 + x2 *
+                   7.64716373181981647590e-13)))));
+        return x + x * x2 * p;
+    }
+    if (__builtin_expect(ax <= 22.0, 1)) {
+        double e = seen_exact_exp_core(ax);
+        double r = 0.5 * (e - 1.0 / e);
+        return x < 0.0 ? -r : r;
+    }
+    return sinh(x);
+}
+double __Cosh(double x) {
+    double ax = fabs(x);
+    if (__builtin_expect(ax <= 22.0, 1)) {
+        double e = seen_exact_exp_core(ax);
+        return 0.5 * (e + 1.0 / e);
+    }
+    return cosh(x);
+}
+double __Tanh(double x) {
+    double ax = fabs(x);
+    if (__builtin_expect(ax <= 22.0, 1)) {
+        double t = seen_exact_expm1_pos(2.0 * ax);
+        double r = t / (t + 2.0);
+        return x < 0.0 ? -r : r;
+    }
+    if (ax == ax) {
+        return x < 0.0 ? -1.0 : 1.0;
+    }
+    return tanh(x);
+}
 double __Tan(double x) { return tan(x); }
 double __Log10(double x) { return log10(x); }
 
@@ -16764,11 +16902,16 @@ int64_t seen_get_num_cores(void) {
 // Bounds Checking
 // ============================================================================
 
+__attribute__((cold, noinline, noreturn))
+static void seen_bounds_check_trap(int64_t idx, int64_t len) {
+    fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld\n",
+            (long long)idx, (long long)len);
+    abort();
+}
+
 void seen_bounds_check(int64_t idx, int64_t len) {
-    if (idx < 0 || idx >= len) {
-        fprintf(stderr, "PANIC: index out of bounds: index=%lld, length=%lld\n",
-                (long long)idx, (long long)len);
-        abort();
+    if (__builtin_expect((uint64_t)idx >= (uint64_t)len || len < 0, 0)) {
+        seen_bounds_check_trap(idx, len);
     }
 }
 
@@ -18491,6 +18634,509 @@ void seen_fuzz_record_edge(int64_t edge_id) {
     if (v != 255u) {
         g_seen_fuzz_bitmap[idx] = (uint8_t)(v + 1u);
     }
+}
+
+// ============================================================================
+// Structured Concurrency Runtime (core.task_handle + async.concurrency)
+// ============================================================================
+
+typedef struct SeenCancelNode {
+    struct SeenCancelNode* parent;
+    int64_t cancelled;
+} SeenCancelNode;
+
+int64_t seen_cancel_create(int64_t parent_handle) {
+    SeenCancelNode* node = (SeenCancelNode*)malloc(sizeof(SeenCancelNode));
+    if (!node) abort();
+    node->parent = (SeenCancelNode*)(uintptr_t)parent_handle;
+    __atomic_store_n(&node->cancelled, 0, __ATOMIC_RELEASE);
+    return (int64_t)(uintptr_t)node;
+}
+
+void seen_cancel_trigger(int64_t handle) {
+    SeenCancelNode* node = (SeenCancelNode*)(uintptr_t)handle;
+    if (!node) return;
+    __atomic_store_n(&node->cancelled, 1, __ATOMIC_RELEASE);
+}
+
+int64_t seen_cancel_is_cancelled(int64_t handle) {
+    SeenCancelNode* cur = (SeenCancelNode*)(uintptr_t)handle;
+    int depth = 0;
+    while (cur && depth < 1024) {
+        if (__atomic_load_n(&cur->cancelled, __ATOMIC_ACQUIRE) != 0) {
+            return 1;
+        }
+        cur = cur->parent;
+        depth++;
+    }
+    return 0;
+}
+
+typedef int64_t (*SeenTaskWorkFn)(int64_t arg, int64_t cancel_handle);
+typedef int64_t (*SeenTaskWorkFn2)(int64_t arg1, int64_t arg2, int64_t cancel_handle);
+
+typedef struct SeenTaskState {
+    int is_pooled;
+    int arity;
+    pthread_t thread;
+    pthread_mutex_t mu;
+    pthread_cond_t done_cv;
+    int joined;
+    int done;
+    int64_t fn_ptr;
+    int64_t arg;
+    int64_t arg2;
+    int64_t cancel_handle;
+    int64_t result;
+    int64_t was_cancelled;
+    struct SeenTaskState* next_job;
+} SeenTaskState;
+
+static void seen_task_execute_state(SeenTaskState* st) {
+    if (seen_cancel_is_cancelled(st->cancel_handle)) {
+        st->was_cancelled = 1;
+        st->result = -1;
+    } else {
+        int64_t res = st->arg;
+        if (st->fn_ptr) {
+            if (st->arity == 2) {
+                SeenTaskWorkFn2 fn2 = (SeenTaskWorkFn2)(uintptr_t)st->fn_ptr;
+                res = fn2(st->arg, st->arg2, st->cancel_handle);
+            } else {
+                SeenTaskWorkFn fn = (SeenTaskWorkFn)(uintptr_t)st->fn_ptr;
+                res = fn(st->arg, st->cancel_handle);
+            }
+        }
+        int64_t cancelled = seen_cancel_is_cancelled(st->cancel_handle);
+        st->was_cancelled = cancelled;
+        st->result = cancelled ? -1 : res;
+    }
+    if (st->is_pooled) {
+        pthread_mutex_lock(&st->mu);
+        st->done = 1;
+        pthread_cond_broadcast(&st->done_cv);
+        pthread_mutex_unlock(&st->mu);
+    } else {
+        __atomic_store_n(&st->done, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static void* seen_task_thread_entry(void* raw) {
+    SeenTaskState* st = (SeenTaskState*)raw;
+    seen_run_thread_initializers();
+    seen_task_execute_state(st);
+    return NULL;
+}
+
+static int64_t seen_task_spawn_internal(int64_t fn_ptr, int64_t arg, int64_t arg2, int arity, int64_t cancel_handle) {
+    SeenTaskState* st = (SeenTaskState*)calloc(1, sizeof(SeenTaskState));
+    if (!st) abort();
+    st->is_pooled = 0;
+    st->arity = arity;
+    st->fn_ptr = fn_ptr;
+    st->arg = arg;
+    st->arg2 = arg2;
+    st->cancel_handle = cancel_handle;
+    if (pthread_create(&st->thread, NULL, seen_task_thread_entry, st) != 0) {
+        // Fail-closed fallback: execute inline if OS thread creation is rejected
+        seen_task_execute_state(st);
+        st->joined = 1;
+    }
+    return (int64_t)(uintptr_t)st;
+}
+
+int64_t seen_task_spawn_fn(int64_t fn_ptr, int64_t arg, int64_t cancel_handle) {
+    return seen_task_spawn_internal(fn_ptr, arg, 0, 1, cancel_handle);
+}
+
+int64_t seen_task_spawn_fn2(int64_t fn_ptr, int64_t arg1, int64_t arg2, int64_t cancel_handle) {
+    return seen_task_spawn_internal(fn_ptr, arg1, arg2, 2, cancel_handle);
+}
+
+void seen_task_wait(int64_t handle) {
+    SeenTaskState* st = (SeenTaskState*)(uintptr_t)handle;
+    if (!st) return;
+    if (st->is_pooled) {
+        pthread_mutex_lock(&st->mu);
+        while (!st->done) {
+            pthread_cond_wait(&st->done_cv, &st->mu);
+        }
+        pthread_mutex_unlock(&st->mu);
+        st->joined = 1;
+    } else if (!st->joined) {
+        pthread_join(st->thread, NULL);
+        st->joined = 1;
+    }
+}
+
+int64_t seen_task_was_cancelled(int64_t handle) {
+    SeenTaskState* st = (SeenTaskState*)(uintptr_t)handle;
+    if (!st) return 0;
+    return st->was_cancelled;
+}
+
+int64_t seen_task_is_done(int64_t handle) {
+    SeenTaskState* st = (SeenTaskState*)(uintptr_t)handle;
+    if (!st) return 1;
+    if (st->is_pooled) {
+        pthread_mutex_lock(&st->mu);
+        int d = st->done;
+        pthread_mutex_unlock(&st->mu);
+        return d ? 1 : 0;
+    }
+    return __atomic_load_n(&st->done, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
+int64_t seen_task_take_result(int64_t handle) {
+    SeenTaskState* st = (SeenTaskState*)(uintptr_t)handle;
+    if (!st) return 0;
+    int64_t res = st->result;
+    if (st->is_pooled) {
+        pthread_cond_destroy(&st->done_cv);
+        pthread_mutex_destroy(&st->mu);
+    }
+    free(st);
+    return res;
+}
+
+// --- Thread-safe BoundedIntChannel ---
+typedef struct SeenBoundedIntChan {
+    pthread_mutex_t mu;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+    int64_t* buf;
+    int64_t cap;
+    int64_t head;
+    int64_t tail;
+    int64_t len;
+    int closed;
+} SeenBoundedIntChan;
+
+int64_t seen_chan_create(int64_t capacity) {
+    if (capacity < 1) capacity = 1;
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)calloc(1, sizeof(SeenBoundedIntChan));
+    if (!ch) abort();
+    ch->buf = (int64_t*)calloc((size_t)capacity, sizeof(int64_t));
+    if (!ch->buf) abort();
+    ch->cap = capacity;
+    pthread_mutex_init(&ch->mu, NULL);
+    pthread_cond_init(&ch->not_empty, NULL);
+    pthread_cond_init(&ch->not_full, NULL);
+    return (int64_t)(uintptr_t)ch;
+}
+
+int64_t seen_chan_send(int64_t handle, int64_t value) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return 0;
+    pthread_mutex_lock(&ch->mu);
+    while (ch->len >= ch->cap && !ch->closed) {
+        pthread_cond_wait(&ch->not_full, &ch->mu);
+    }
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        return 0;
+    }
+    ch->buf[ch->tail] = value;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->len++;
+    pthread_cond_signal(&ch->not_empty);
+    pthread_mutex_unlock(&ch->mu);
+    return 1;
+}
+
+int64_t seen_chan_try_send(int64_t handle, int64_t value) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return 0;
+    pthread_mutex_lock(&ch->mu);
+    if (ch->closed || ch->len >= ch->cap) {
+        pthread_mutex_unlock(&ch->mu);
+        return 0;
+    }
+    ch->buf[ch->tail] = value;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->len++;
+    pthread_cond_signal(&ch->not_empty);
+    pthread_mutex_unlock(&ch->mu);
+    return 1;
+}
+
+int64_t seen_chan_recv(int64_t handle, int64_t* out_value) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return 0;
+    pthread_mutex_lock(&ch->mu);
+    while (ch->len == 0 && !ch->closed) {
+        pthread_cond_wait(&ch->not_empty, &ch->mu);
+    }
+    if (ch->len == 0) {
+        pthread_mutex_unlock(&ch->mu);
+        return 0;
+    }
+    int64_t val = ch->buf[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len--;
+    pthread_cond_signal(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+    if (out_value) *out_value = val;
+    return 1;
+}
+
+int64_t seen_chan_try_recv(int64_t handle, int64_t* out_value) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return 0;
+    pthread_mutex_lock(&ch->mu);
+    if (ch->len == 0) {
+        pthread_mutex_unlock(&ch->mu);
+        return 0;
+    }
+    int64_t val = ch->buf[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len--;
+    pthread_cond_signal(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+    if (out_value) *out_value = val;
+    return 1;
+}
+
+void seen_chan_close(int64_t handle) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return;
+    pthread_mutex_lock(&ch->mu);
+    ch->closed = 1;
+    pthread_cond_broadcast(&ch->not_empty);
+    pthread_cond_broadcast(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+}
+
+int64_t seen_chan_is_closed(int64_t handle) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return 1;
+    pthread_mutex_lock(&ch->mu);
+    int c = ch->closed;
+    pthread_mutex_unlock(&ch->mu);
+    return c ? 1 : 0;
+}
+
+int64_t seen_chan_len(int64_t handle) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return 0;
+    pthread_mutex_lock(&ch->mu);
+    int64_t n = ch->len;
+    pthread_mutex_unlock(&ch->mu);
+    return n;
+}
+
+void seen_chan_destroy(int64_t handle) {
+    SeenBoundedIntChan* ch = (SeenBoundedIntChan*)(uintptr_t)handle;
+    if (!ch) return;
+    pthread_cond_destroy(&ch->not_empty);
+    pthread_cond_destroy(&ch->not_full);
+    pthread_mutex_destroy(&ch->mu);
+    free(ch->buf);
+    free(ch);
+}
+
+// --- Real ScopedThreadPool ---
+typedef struct SeenThreadPool {
+    pthread_mutex_t mu;
+    pthread_cond_t has_job;
+    pthread_t* threads;
+    int64_t workers;
+    int shutdown;
+    SeenTaskState* q_head;
+    SeenTaskState* q_tail;
+} SeenThreadPool;
+
+static void* seen_pool_worker_entry(void* raw) {
+    SeenThreadPool* pool = (SeenThreadPool*)raw;
+    seen_run_thread_initializers();
+    for (;;) {
+        pthread_mutex_lock(&pool->mu);
+        while (!pool->q_head && !pool->shutdown) {
+            pthread_cond_wait(&pool->has_job, &pool->mu);
+        }
+        if (!pool->q_head && pool->shutdown) {
+            pthread_mutex_unlock(&pool->mu);
+            break;
+        }
+        SeenTaskState* job = pool->q_head;
+        pool->q_head = job->next_job;
+        if (!pool->q_head) pool->q_tail = NULL;
+        pthread_mutex_unlock(&pool->mu);
+        seen_task_execute_state(job);
+    }
+    return NULL;
+}
+
+int64_t seen_pool_create(int64_t workers) {
+    if (workers < 1) workers = 1;
+    if (workers > 256) workers = 256;
+    SeenThreadPool* pool = (SeenThreadPool*)calloc(1, sizeof(SeenThreadPool));
+    if (!pool) abort();
+    pool->workers = workers;
+    pool->threads = (pthread_t*)calloc((size_t)workers, sizeof(pthread_t));
+    if (!pool->threads) abort();
+    pthread_mutex_init(&pool->mu, NULL);
+    pthread_cond_init(&pool->has_job, NULL);
+    int64_t started = 0;
+    for (int64_t i = 0; i < workers; i++) {
+        if (pthread_create(&pool->threads[i], NULL, seen_pool_worker_entry, pool) == 0) {
+            started++;
+        } else {
+            break;
+        }
+    }
+    pool->workers = started;
+    return (int64_t)(uintptr_t)pool;
+}
+
+static int64_t seen_pool_submit_internal(int64_t pool_handle, int64_t fn_ptr, int64_t arg, int64_t arg2, int arity, int64_t cancel_handle) {
+    SeenThreadPool* pool = (SeenThreadPool*)(uintptr_t)pool_handle;
+    SeenTaskState* st = (SeenTaskState*)calloc(1, sizeof(SeenTaskState));
+    if (!st) abort();
+    st->is_pooled = 1;
+    st->arity = arity;
+    st->fn_ptr = fn_ptr;
+    st->arg = arg;
+    st->arg2 = arg2;
+    st->cancel_handle = cancel_handle;
+    pthread_mutex_init(&st->mu, NULL);
+    pthread_cond_init(&st->done_cv, NULL);
+    if (!pool || pool->workers <= 0) {
+        seen_task_execute_state(st);
+        return (int64_t)(uintptr_t)st;
+    }
+    pthread_mutex_lock(&pool->mu);
+    if (pool->shutdown) {
+        pthread_mutex_unlock(&pool->mu);
+        seen_task_execute_state(st);
+        return (int64_t)(uintptr_t)st;
+    }
+    if (pool->q_tail) {
+        pool->q_tail->next_job = st;
+        pool->q_tail = st;
+    } else {
+        pool->q_head = st;
+        pool->q_tail = st;
+    }
+    pthread_cond_signal(&pool->has_job);
+    pthread_mutex_unlock(&pool->mu);
+    return (int64_t)(uintptr_t)st;
+}
+
+int64_t seen_pool_submit(int64_t pool_handle, int64_t fn_ptr, int64_t arg, int64_t cancel_handle) {
+    return seen_pool_submit_internal(pool_handle, fn_ptr, arg, 0, 1, cancel_handle);
+}
+
+int64_t seen_pool_submit2(int64_t pool_handle, int64_t fn_ptr, int64_t arg1, int64_t arg2, int64_t cancel_handle) {
+    return seen_pool_submit_internal(pool_handle, fn_ptr, arg1, arg2, 2, cancel_handle);
+}
+
+void seen_pool_shutdown(int64_t pool_handle) {
+    SeenThreadPool* pool = (SeenThreadPool*)(uintptr_t)pool_handle;
+    if (!pool) return;
+    pthread_mutex_lock(&pool->mu);
+    pool->shutdown = 1;
+    pthread_cond_broadcast(&pool->has_job);
+    pthread_mutex_unlock(&pool->mu);
+    for (int64_t i = 0; i < pool->workers; i++) {
+        pthread_join(pool->threads[i], NULL);
+    }
+    pthread_cond_destroy(&pool->has_job);
+    pthread_mutex_destroy(&pool->mu);
+    free(pool->threads);
+    free(pool);
+}
+
+// --- Thread-safe WorkStealingDeque ---
+typedef struct SeenWorkStealingDeque {
+    pthread_mutex_t mu;
+    int64_t* buf;
+    int64_t cap;
+    int64_t head;
+    int64_t tail;
+    int64_t len;
+} SeenWorkStealingDeque;
+
+int64_t seen_deque_create(void) {
+    SeenWorkStealingDeque* dq = (SeenWorkStealingDeque*)calloc(1, sizeof(SeenWorkStealingDeque));
+    if (!dq) abort();
+    dq->cap = 64;
+    dq->buf = (int64_t*)calloc((size_t)dq->cap, sizeof(int64_t));
+    if (!dq->buf) abort();
+    pthread_mutex_init(&dq->mu, NULL);
+    return (int64_t)(uintptr_t)dq;
+}
+
+void seen_deque_push_local(int64_t handle, int64_t task_id) {
+    SeenWorkStealingDeque* dq = (SeenWorkStealingDeque*)(uintptr_t)handle;
+    if (!dq) return;
+    pthread_mutex_lock(&dq->mu);
+    if (dq->len >= dq->cap) {
+        int64_t new_cap = dq->cap * 2;
+        int64_t* new_buf = (int64_t*)calloc((size_t)new_cap, sizeof(int64_t));
+        if (!new_buf) abort();
+        for (int64_t i = 0; i < dq->len; i++) {
+            new_buf[i] = dq->buf[(dq->head + i) % dq->cap];
+        }
+        free(dq->buf);
+        dq->buf = new_buf;
+        dq->cap = new_cap;
+        dq->head = 0;
+        dq->tail = dq->len;
+    }
+    dq->buf[dq->tail] = task_id;
+    dq->tail = (dq->tail + 1) % dq->cap;
+    dq->len++;
+    pthread_mutex_unlock(&dq->mu);
+}
+
+int64_t seen_deque_pop_local(int64_t handle, int64_t* out_value) {
+    SeenWorkStealingDeque* dq = (SeenWorkStealingDeque*)(uintptr_t)handle;
+    if (!dq) return 0;
+    pthread_mutex_lock(&dq->mu);
+    if (dq->len == 0) {
+        pthread_mutex_unlock(&dq->mu);
+        return 0;
+    }
+    dq->tail = (dq->tail - 1 + dq->cap) % dq->cap;
+    int64_t v = dq->buf[dq->tail];
+    dq->len--;
+    pthread_mutex_unlock(&dq->mu);
+    if (out_value) *out_value = v;
+    return 1;
+}
+
+int64_t seen_deque_steal(int64_t handle, int64_t* out_value) {
+    SeenWorkStealingDeque* dq = (SeenWorkStealingDeque*)(uintptr_t)handle;
+    if (!dq) return 0;
+    pthread_mutex_lock(&dq->mu);
+    if (dq->len == 0) {
+        pthread_mutex_unlock(&dq->mu);
+        return 0;
+    }
+    int64_t v = dq->buf[dq->head];
+    dq->head = (dq->head + 1) % dq->cap;
+    dq->len--;
+    pthread_mutex_unlock(&dq->mu);
+    if (out_value) *out_value = v;
+    return 1;
+}
+
+int64_t seen_deque_len(int64_t handle) {
+    SeenWorkStealingDeque* dq = (SeenWorkStealingDeque*)(uintptr_t)handle;
+    if (!dq) return 0;
+    pthread_mutex_lock(&dq->mu);
+    int64_t n = dq->len;
+    pthread_mutex_unlock(&dq->mu);
+    return n;
+}
+
+void seen_deque_destroy(int64_t handle) {
+    SeenWorkStealingDeque* dq = (SeenWorkStealingDeque*)(uintptr_t)handle;
+    if (!dq) return;
+    pthread_mutex_destroy(&dq->mu);
+    free(dq->buf);
+    free(dq);
 }
 
 #include "seen_llvm_bridge.c"

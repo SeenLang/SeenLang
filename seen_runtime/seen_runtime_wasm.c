@@ -448,3 +448,226 @@ void seen_arr_free_typed(SeenArray* arr, int64_t alignment) {
     (void)alignment;
     seen_arr_free(arr);
 }
+
+/* ============================================================================
+ * Structured Concurrency Runtime — WASM32 single-threaded explicit inline mode
+ *
+ * WebAssembly (`wasm32-unknown-unknown`) has no OS threads. Task spawns run
+ * synchronously inline on the calling thread; channels and deques operate
+ * deterministically without blocking threads.
+ * ============================================================================ */
+
+typedef struct WasmCancelNode {
+    struct WasmCancelNode* parent;
+    int64_t cancelled;
+} WasmCancelNode;
+
+int64_t seen_cancel_create(int64_t parent_handle) {
+    WasmCancelNode* node = (WasmCancelNode*)calloc(1, sizeof(WasmCancelNode));
+    node->parent = (WasmCancelNode*)(uintptr_t)parent_handle;
+    return (int64_t)(uintptr_t)node;
+}
+
+void seen_cancel_trigger(int64_t handle) {
+    WasmCancelNode* node = (WasmCancelNode*)(uintptr_t)handle;
+    if (node) node->cancelled = 1;
+}
+
+int64_t seen_cancel_is_cancelled(int64_t handle) {
+    WasmCancelNode* cur = (WasmCancelNode*)(uintptr_t)handle;
+    int depth = 0;
+    while (cur && depth < 1024) {
+        if (cur->cancelled != 0) return 1;
+        cur = cur->parent;
+        depth++;
+    }
+    return 0;
+}
+
+typedef int64_t (*WasmTaskWorkFn)(int64_t arg, int64_t cancel_handle);
+typedef int64_t (*WasmTaskWorkFn2)(int64_t arg1, int64_t arg2, int64_t cancel_handle);
+
+typedef struct WasmTaskState {
+    int64_t result;
+    int64_t was_cancelled;
+} WasmTaskState;
+
+int64_t seen_task_spawn_fn(int64_t fn_ptr, int64_t arg, int64_t cancel_handle) {
+    WasmTaskState* st = (WasmTaskState*)calloc(1, sizeof(WasmTaskState));
+    if (seen_cancel_is_cancelled(cancel_handle)) {
+        st->was_cancelled = 1;
+        st->result = -1;
+    } else {
+        WasmTaskWorkFn fn = (WasmTaskWorkFn)(uintptr_t)fn_ptr;
+        int64_t res = fn ? fn(arg, cancel_handle) : arg;
+        int64_t cancelled = seen_cancel_is_cancelled(cancel_handle);
+        st->was_cancelled = cancelled;
+        st->result = cancelled ? -1 : res;
+    }
+    return (int64_t)(uintptr_t)st;
+}
+
+int64_t seen_task_spawn_fn2(int64_t fn_ptr, int64_t arg1, int64_t arg2, int64_t cancel_handle) {
+    WasmTaskState* st = (WasmTaskState*)calloc(1, sizeof(WasmTaskState));
+    if (seen_cancel_is_cancelled(cancel_handle)) {
+        st->was_cancelled = 1;
+        st->result = -1;
+    } else {
+        WasmTaskWorkFn2 fn = (WasmTaskWorkFn2)(uintptr_t)fn_ptr;
+        int64_t res = fn ? fn(arg1, arg2, cancel_handle) : arg1;
+        int64_t cancelled = seen_cancel_is_cancelled(cancel_handle);
+        st->was_cancelled = cancelled;
+        st->result = cancelled ? -1 : res;
+    }
+    return (int64_t)(uintptr_t)st;
+}
+
+void seen_task_wait(int64_t handle) { (void)handle; }
+
+int64_t seen_task_was_cancelled(int64_t handle) {
+    WasmTaskState* st = (WasmTaskState*)(uintptr_t)handle;
+    return st ? st->was_cancelled : 0;
+}
+
+int64_t seen_task_is_done(int64_t handle) { (void)handle; return 1; }
+
+int64_t seen_task_take_result(int64_t handle) {
+    WasmTaskState* st = (WasmTaskState*)(uintptr_t)handle;
+    return st ? st->result : 0;
+}
+
+typedef struct WasmBoundedIntChan {
+    int64_t* buf;
+    int64_t cap;
+    int64_t head;
+    int64_t tail;
+    int64_t len;
+    int closed;
+} WasmBoundedIntChan;
+
+int64_t seen_chan_create(int64_t capacity) {
+    if (capacity < 1) capacity = 1;
+    WasmBoundedIntChan* ch = (WasmBoundedIntChan*)calloc(1, sizeof(WasmBoundedIntChan));
+    ch->buf = (int64_t*)calloc((size_t)capacity, sizeof(int64_t));
+    ch->cap = capacity;
+    return (int64_t)(uintptr_t)ch;
+}
+
+int64_t seen_chan_try_send(int64_t handle, int64_t value) {
+    WasmBoundedIntChan* ch = (WasmBoundedIntChan*)(uintptr_t)handle;
+    if (!ch || ch->closed || ch->len >= ch->cap) return 0;
+    ch->buf[ch->tail] = value;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->len++;
+    return 1;
+}
+
+int64_t seen_chan_send(int64_t handle, int64_t value) {
+    return seen_chan_try_send(handle, value);
+}
+
+int64_t seen_chan_try_recv(int64_t handle, int64_t* out_value) {
+    WasmBoundedIntChan* ch = (WasmBoundedIntChan*)(uintptr_t)handle;
+    if (!ch || ch->len == 0) return 0;
+    int64_t v = ch->buf[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len--;
+    if (out_value) *out_value = v;
+    return 1;
+}
+
+int64_t seen_chan_recv(int64_t handle, int64_t* out_value) {
+    return seen_chan_try_recv(handle, out_value);
+}
+
+void seen_chan_close(int64_t handle) {
+    WasmBoundedIntChan* ch = (WasmBoundedIntChan*)(uintptr_t)handle;
+    if (ch) ch->closed = 1;
+}
+
+int64_t seen_chan_is_closed(int64_t handle) {
+    WasmBoundedIntChan* ch = (WasmBoundedIntChan*)(uintptr_t)handle;
+    return (!ch || ch->closed) ? 1 : 0;
+}
+
+int64_t seen_chan_len(int64_t handle) {
+    WasmBoundedIntChan* ch = (WasmBoundedIntChan*)(uintptr_t)handle;
+    return ch ? ch->len : 0;
+}
+
+void seen_chan_destroy(int64_t handle) { (void)handle; }
+
+int64_t seen_pool_create(int64_t workers) { (void)workers; return 1; }
+
+int64_t seen_pool_submit(int64_t pool_handle, int64_t fn_ptr, int64_t arg, int64_t cancel_handle) {
+    (void)pool_handle;
+    return seen_task_spawn_fn(fn_ptr, arg, cancel_handle);
+}
+
+int64_t seen_pool_submit2(int64_t pool_handle, int64_t fn_ptr, int64_t arg1, int64_t arg2, int64_t cancel_handle) {
+    (void)pool_handle;
+    return seen_task_spawn_fn2(fn_ptr, arg1, arg2, cancel_handle);
+}
+
+void seen_pool_shutdown(int64_t pool_handle) { (void)pool_handle; }
+
+typedef struct WasmDeque {
+    int64_t* buf;
+    int64_t cap;
+    int64_t head;
+    int64_t tail;
+    int64_t len;
+} WasmDeque;
+
+int64_t seen_deque_create(void) {
+    WasmDeque* dq = (WasmDeque*)calloc(1, sizeof(WasmDeque));
+    dq->cap = 64;
+    dq->buf = (int64_t*)calloc((size_t)dq->cap, sizeof(int64_t));
+    return (int64_t)(uintptr_t)dq;
+}
+
+void seen_deque_push_local(int64_t handle, int64_t task_id) {
+    WasmDeque* dq = (WasmDeque*)(uintptr_t)handle;
+    if (!dq) return;
+    if (dq->len >= dq->cap) {
+        int64_t new_cap = dq->cap * 2;
+        int64_t* new_buf = (int64_t*)calloc((size_t)new_cap, sizeof(int64_t));
+        for (int64_t i = 0; i < dq->len; i++) {
+            new_buf[i] = dq->buf[(dq->head + i) % dq->cap];
+        }
+        dq->buf = new_buf;
+        dq->cap = new_cap;
+        dq->head = 0;
+        dq->tail = dq->len;
+    }
+    dq->buf[dq->tail] = task_id;
+    dq->tail = (dq->tail + 1) % dq->cap;
+    dq->len++;
+}
+
+int64_t seen_deque_pop_local(int64_t handle, int64_t* out_value) {
+    WasmDeque* dq = (WasmDeque*)(uintptr_t)handle;
+    if (!dq || dq->len == 0) return 0;
+    dq->tail = (dq->tail - 1 + dq->cap) % dq->cap;
+    int64_t v = dq->buf[dq->tail];
+    dq->len--;
+    if (out_value) *out_value = v;
+    return 1;
+}
+
+int64_t seen_deque_steal(int64_t handle, int64_t* out_value) {
+    WasmDeque* dq = (WasmDeque*)(uintptr_t)handle;
+    if (!dq || dq->len == 0) return 0;
+    int64_t v = dq->buf[dq->head];
+    dq->head = (dq->head + 1) % dq->cap;
+    dq->len--;
+    if (out_value) *out_value = v;
+    return 1;
+}
+
+int64_t seen_deque_len(int64_t handle) {
+    WasmDeque* dq = (WasmDeque*)(uintptr_t)handle;
+    return dq ? dq->len : 0;
+}
+
+void seen_deque_destroy(int64_t handle) { (void)handle; }

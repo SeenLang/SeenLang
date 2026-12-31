@@ -186,6 +186,10 @@ static inline int pthread_cond_destroy(pthread_cond_t *c) {
     return 0;
 }
 
+static inline int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
+    return SleepConditionVariableCS(c, m, INFINITE) ? 0 : -1;
+}
+
 // pthread_cond_timedwait: convert absolute timespec to relative ms for SleepConditionVariableCS
 // Note: the mutex passed here must be a CRITICAL_SECTION (our pthread_mutex_t).
 static inline int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m,

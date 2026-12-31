@@ -2496,20 +2496,129 @@ fun checkTypedEffectsProgram(ctx: RegionCheckContext, program: ProgramNode) r: V
     }
 }
 
-fun isScopedTaskSpawnExpr(expr: ParserExpressionNode) r: Bool {
-    if expr.kind != "Call" and expr.kind != "MethodCall" { return false }
-    if expr.callee == "spawnScoped" or expr.callee == "TaskHandle.spawn" or
-        expr.callee == "ScopedTask.spawn" or expr.callee == "spawnTask" or
-        expr.callee.endsWith(".spawnScoped") {
+fun isScopedThreadPoolTypeName(name: String) r: Bool {
+    if name == "ScopedThreadPool" { return true }
+    if name.endsWith(".ScopedThreadPool") { return true }
+    return false
+}
+
+fun isScopedThreadPoolConstructorCall(expr: ParserExpressionNode) r: Bool {
+    if expr.kind != "MethodCall" and expr.kind != "Call" { return false }
+    if expr.callee == "ScopedThreadPool.new" or expr.callee == "ScopedThreadPool.fromHandle" {
         return true
     }
-    if expr.callee == "spawn" {
-        if expr.literalValue == "TaskHandle" or expr.literalValue == "ScopedTask" or expr.literalValue == "scope" {
+    if expr.callee != "new" and expr.callee != "fromHandle" { return false }
+    if isScopedThreadPoolTypeName(expr.literalValue) { return true }
+    if expr.operands.length() > 0 {
+        let recv = expr.operands[0]
+        if isScopedThreadPoolTypeName(recv.variableName) { return true }
+        if isScopedThreadPoolTypeName(recv.literalValue) { return true }
+    }
+    return false
+}
+
+fun isScopedThreadPoolName(name: String, poolNames: Array<String>) r: Bool {
+    if isScopedThreadPoolTypeName(name) { return true }
+    if name != "" and poolNames.contains(name) { return true }
+    return false
+}
+
+fun memberChainRootsAtThis(expr: ParserExpressionNode) r: Bool {
+    if expr.literalValue == "this" { return true }
+    if expr.operands.length() > 0 { return memberChainRootsAtThis(expr.operands[0]) }
+    return false
+}
+
+fun isScopedThreadPoolReceiver(expr: ParserExpressionNode, poolNames: Array<String>,
+    poolFields: Array<String>) r: Bool {
+    if expr.literalValue != "" {
+        return isScopedThreadPoolName(expr.literalValue, poolNames)
+    }
+    if expr.operands.length() == 0 { return false }
+    let recv = expr.operands[0]
+    if recv.kind == "MethodCall" or recv.kind == "Call" {
+        return isScopedThreadPoolConstructorCall(recv)
+    }
+    if recv.kind == "MemberAccess" {
+        if poolFields.contains(recv.variableName) and memberChainRootsAtThis(recv) {
+            return true
+        }
+        return false
+    }
+    if isScopedThreadPoolName(recv.variableName, poolNames) { return true }
+    return isScopedThreadPoolName(recv.literalValue, poolNames)
+}
+
+fun collectScopedPoolNamesInBlock(block: BlockNode, poolNames: Array<String>) r: Void {
+    var i = 0
+    while i < block.statements.length() {
+        let st = block.statements[i]
+        if (st.kind == "Let" or st.kind == "Var") and st.variableName != "" and st.variableName != "_" {
+            var isPool: Bool = isScopedThreadPoolTypeName(st.variableType.typeName) or
+                isScopedThreadPoolConstructorCall(st.initializer)
+            if not isPool and (st.initializer.kind == "Variable" or st.initializer.kind == "VarExpr") {
+                var aliasName: String = st.initializer.variableName
+                if aliasName == "" { aliasName = st.initializer.literalValue }
+                if aliasName != "" and poolNames.contains(aliasName) { isPool = true }
+            }
+            if isPool and not poolNames.contains(st.variableName) {
+                poolNames.push(st.variableName)
+            }
+        }
+        collectScopedPoolNamesInBlock(st.thenBranch, poolNames)
+        collectScopedPoolNamesInBlock(st.elseBranch, poolNames)
+        collectScopedPoolNamesInBlock(st.loopBody, poolNames)
+        i = i + 1
+    }
+}
+
+fun scopedPoolNamesForFunction(fn: FunctionNode) r: Array<String> {
+    let poolNames = Array<String>()
+    var p = 0
+    while p < fn.params.length() {
+        if isScopedThreadPoolTypeName(fn.params[p].paramType.typeName) {
+            let pname = fn.params[p].name
+            if pname != "" and not poolNames.contains(pname) { poolNames.push(pname) }
+        }
+        p = p + 1
+    }
+    collectScopedPoolNamesInBlock(fn.body, poolNames)
+    return poolNames
+}
+
+fun scopedPoolFieldsForClass(cls: ClassNode) r: Array<String> {
+    let poolFields = Array<String>()
+    var f = 0
+    while f < cls.fields.length() {
+        if isScopedThreadPoolTypeName(cls.fields[f].paramType.typeName) {
+            let fname = cls.fields[f].name
+            if fname != "" and not poolFields.contains(fname) { poolFields.push(fname) }
+        }
+        f = f + 1
+    }
+    return poolFields
+}
+
+fun isScopedTaskSpawnExpr(expr: ParserExpressionNode, poolNames: Array<String>,
+    poolFields: Array<String>) r: Bool {
+    if expr.kind != "Call" and expr.kind != "MethodCall" { return false }
+    if expr.callee == "spawnScoped" or expr.callee == "TaskHandle.spawn" or
+        expr.callee == "TaskHandle.spawnFn" or expr.callee == "TaskHandle.spawnFn2" or
+        expr.callee == "ScopedTask.spawn" or
+        expr.callee.endsWith(".spawnScoped") or expr.callee.endsWith(".spawnFn") or
+        expr.callee.endsWith(".spawnFn2") {
+        return true
+    }
+    if expr.callee == "submit" or expr.callee == "submit2" or expr.callee == "spawnTask" {
+        if isScopedThreadPoolReceiver(expr, poolNames, poolFields) { return true }
+    }
+    if expr.callee == "spawn" or expr.callee == "spawnFn" or expr.callee == "spawnFn2" {
+        if expr.literalValue == "TaskHandle" or expr.literalValue == "ScopedTask" {
             return true
         }
         if expr.operands.length() > 0 {
             let recv = expr.operands[0].variableName
-            if recv == "TaskHandle" or recv == "ScopedTask" or recv == "scope" {
+            if recv == "TaskHandle" or recv == "ScopedTask" {
                 return true
             }
         }
@@ -2520,8 +2629,8 @@ fun isScopedTaskSpawnExpr(expr: ParserExpressionNode) r: Bool {
 fun exprConsumesTaskHandle(expr: ParserExpressionNode, handleName: String) r: Bool {
     if expr.kind == "" { return false }
     if (expr.kind == "MethodCall" or expr.kind == "Call") and
-        (expr.callee == "join" or expr.callee == "cancel" or expr.callee == "awaitJoin" or
-         expr.callee == handleName + ".join" or expr.callee == handleName + ".cancel") {
+        (expr.callee == "join" or expr.callee == "joinOption" or expr.callee == "cancel" or expr.callee == "awaitJoin" or
+         expr.callee == handleName + ".join" or expr.callee == handleName + ".joinOption" or expr.callee == handleName + ".cancel") {
         if expr.literalValue == handleName { return true }
         var i = 0
         while i < expr.operands.length() {
@@ -2565,7 +2674,8 @@ fun blockConsumesTaskHandle(block: BlockNode, handleName: String) r: Bool {
     return false
 }
 
-fun checkStructuredConcurrencyBlock(ctx: RegionCheckContext, block: BlockNode) r: Void {
+fun checkStructuredConcurrencyBlock(ctx: RegionCheckContext, block: BlockNode,
+    poolNames: Array<String>, poolFields: Array<String>) r: Void {
     let handles = Array<String>()
     let handleLines = Array<Int>()
     let handleCols = Array<Int>()
@@ -2574,7 +2684,7 @@ fun checkStructuredConcurrencyBlock(ctx: RegionCheckContext, block: BlockNode) r
     while i < block.statements.length() {
         let st = block.statements[i]
         if (st.kind == "Let" or st.kind == "Var") and st.variableName != "" and st.variableName != "_" {
-            if isScopedTaskSpawnExpr(st.initializer) {
+            if isScopedTaskSpawnExpr(st.initializer, poolNames, poolFields) {
                 handles.push(st.variableName)
                 handleLines.push(st.line)
                 handleCols.push(st.column)
@@ -2608,9 +2718,9 @@ fun checkStructuredConcurrencyBlock(ctx: RegionCheckContext, block: BlockNode) r
             }
             hi = hi + 1
         }
-        checkStructuredConcurrencyBlock(ctx, st.thenBranch)
-        checkStructuredConcurrencyBlock(ctx, st.elseBranch)
-        checkStructuredConcurrencyBlock(ctx, st.loopBody)
+        checkStructuredConcurrencyBlock(ctx, st.thenBranch, poolNames, poolFields)
+        checkStructuredConcurrencyBlock(ctx, st.elseBranch, poolNames, poolFields)
+        checkStructuredConcurrencyBlock(ctx, st.loopBody, poolNames, poolFields)
         i = i + 1
     }
     var hi = 0
@@ -2630,12 +2740,17 @@ fun checkStructuredConcurrencyProgram(ctx: RegionCheckContext, program: ProgramN
     var i = 0
     while i < program.items.length() {
         if program.items[i].itemType == "Function" {
-            checkStructuredConcurrencyBlock(ctx, program.items[i].function.body)
+            let fn = program.items[i].function
+            let poolNames = scopedPoolNamesForFunction(fn)
+            let poolFields = Array<String>()
+            checkStructuredConcurrencyBlock(ctx, fn.body, poolNames, poolFields)
         } else if program.items[i].itemType == "Class" {
             let cls = program.items[i].classNode
+            let poolFields = scopedPoolFieldsForClass(cls)
             var m = 0
             while m < cls.methods.length() {
-                checkStructuredConcurrencyBlock(ctx, cls.methods[m].body)
+                let poolNames = scopedPoolNamesForFunction(cls.methods[m])
+                checkStructuredConcurrencyBlock(ctx, cls.methods[m].body, poolNames, poolFields)
                 m = m + 1
             }
         }

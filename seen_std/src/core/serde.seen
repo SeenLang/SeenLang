@@ -28,11 +28,11 @@ pub class SerdeError {
     }
 }
 
-pub interface Serialize {
+trait Serialize {
     fun schemaVersion() r: Int
     fun toBytes() r: Array<UInt8>
 }
 
-pub interface Deserialize {
-    fun schemaVersion() r: Int
+trait Deserialize {
+    fun expectedSchemaVersion() r: Int
 }
