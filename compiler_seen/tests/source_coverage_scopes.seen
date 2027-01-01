@@ -1,7 +1,13 @@
 import str.string.{StringBuilder}
+import codegen.ir_codegen_state.{beginCodegenGlueRegisters, endCodegenGlueRegisters}
 import codegen.source_coverage_state.{beginSourceCoverageModule, sourceCoverageValid,
     sourceCoverageActive, beginSourceCoverageFunction, beginSourceCoverageClosure,
-    coverSourceStatement, coverSourceBranch, endSourceCoverageFunction, finishSourceCoverageModule}
+    coverSourceStatement, coverSourceBranch, endSourceCoverageFunction, finishSourceCoverageModule,
+    setBoundsSiteChecksEnabled, boundsSiteChecksEnabled, setBoundsSiteDebugAssertEnabled,
+    boundsSiteDebugAssertEnabled, setBoundsSiteSourcePath, emitBoundsSiteFailBranch,
+    emitBoundsSiteFailBranchUnless, emitBoundsSiteArrayGuard, emitBoundsSiteArrayGuardCall,
+    emitBoundsSiteStringGuard, finishBoundsSiteModule, beginFuzzCoverageModule,
+    fuzzCoverageEdgeId, coverageTakeCounter}
 
 fun main() r: Int {
     let output = StringBuilder.new()
@@ -26,6 +32,67 @@ fun main() r: Int {
     finishSourceCoverageModule(output)
     let ir = output.toString()
     if not sourceCoverageValid() or not ir.contains("atomicrmw add") or not ir.contains("__llvm_covmap") { return 3 }
+
+    // Bounds-site IR emission: unconditional, conditional loop proofs, array and
+    // string guards, including the empty/null fast returns and disabled guard.
+    let boundsOutput = StringBuilder.new()
+    let savedRegs = beginCodegenGlueRegisters(1)
+    setBoundsSiteSourcePath("valid.seen")
+    setBoundsSiteChecksEnabled(1)
+    if not boundsSiteChecksEnabled() { return 4 }
+    setBoundsSiteDebugAssertEnabled(1)
+    if boundsSiteDebugAssertEnabled() != 1 { return 4 }
+    emitBoundsSiteFailBranch(boundsOutput, "%idx", "%len")
+    emitBoundsSiteFailBranchUnless(boundsOutput, "%idx", "%len", "")
+    emitBoundsSiteFailBranchUnless(boundsOutput, "%idx", "%len", "true")
+    emitBoundsSiteFailBranchUnless(boundsOutput, "%idx", "%len", "%inRange")
+    emitBoundsSiteArrayGuard(boundsOutput, "", "%idx")
+    emitBoundsSiteArrayGuard(boundsOutput, "0", "%idx")
+    emitBoundsSiteArrayGuard(boundsOutput, "null", "%idx")
+    emitBoundsSiteArrayGuard(boundsOutput, "%arr", "")
+    emitBoundsSiteArrayGuard(boundsOutput, "%arr", "%idx")
+    emitBoundsSiteArrayGuardCall(boundsOutput, "", "%idx")
+    setBoundsSiteChecksEnabled(0)
+    emitBoundsSiteArrayGuardCall(boundsOutput, "%arr", "%idx")
+    setBoundsSiteChecksEnabled(1)
+    emitBoundsSiteArrayGuardCall(boundsOutput, "%arr", "%idx")
+    emitBoundsSiteStringGuard(boundsOutput, "", "%idx")
+    emitBoundsSiteStringGuard(boundsOutput, "zeroinitializer", "%idx")
+    emitBoundsSiteStringGuard(boundsOutput, "%str", "")
+    emitBoundsSiteStringGuard(boundsOutput, "%str", "%idx")
+    finishBoundsSiteModule(boundsOutput)
+    endCodegenGlueRegisters(savedRegs)
+    if not boundsOutput.toString().contains("icmp uge i64 %idx, %len") { return 5 }
+    if not boundsOutput.toString().contains("@__seen_bounds_src") { return 5 }
+
+    // Fuzz-edge instrumentation and counter budgeting on an active scope.
+    beginFuzzCoverageModule("valid.seen", true)
+    if fuzzCoverageEdgeId(3, 4, 5) < 0 { return 6 }
+    let fuzzOutput = StringBuilder.new()
+    beginSourceCoverageModule("valid.seen", true)
+    beginSourceCoverageFunction(fuzzOutput, "fuzz", 3, 4)
+    coverSourceStatement(fuzzOutput, 3, 4)
+    coverSourceStatement(fuzzOutput, 3, 0)
+    coverSourceBranch(fuzzOutput, "%cond")
+    coverSourceBranch(fuzzOutput, "true")
+    endSourceCoverageFunction()
+    finishSourceCoverageModule(fuzzOutput)
+    if not fuzzOutput.toString().contains("seen_fuzz_record_edge") { return 7 }
+    beginFuzzCoverageModule("", false)
+
+    // Inactive scope counter requests must return -1 and leave its IR empty.
+    let inactiveOutput = StringBuilder.new()
+    beginSourceCoverageModule("valid.seen", false)
+    if coverageTakeCounter() != -1 { return 8 }
+    beginSourceCoverageFunction(inactiveOutput, "disabled", 1, 1)
+    coverSourceStatement(inactiveOutput, 2, 2)
+    coverSourceBranch(inactiveOutput, "%cond")
+    endSourceCoverageFunction()
+    finishSourceCoverageModule(inactiveOutput)
+    if inactiveOutput.toString() != "" { return 8 }
+    setBoundsSiteChecksEnabled(0)
+    setBoundsSiteDebugAssertEnabled(0)
+
     invalid.free()
     println("PASS: source coverage rejects malformed paths and preserves disabled and nested scopes")
     return 0
